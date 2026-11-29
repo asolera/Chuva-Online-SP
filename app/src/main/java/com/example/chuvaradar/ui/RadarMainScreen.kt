@@ -107,6 +107,7 @@ fun RadarMainScreen(
                 subtitle = state.radarSource.subtitle,
                 isRefreshing = state.isRefreshing ||
                     state.isSwitchingSource ||
+                    state.isSwitchingDistrictSource ||
                     inmetAlertsState.isRefreshing ||
                     weatherForecastState.isRefreshing ||
                     cantareiraState.isRefreshing,
@@ -335,9 +336,13 @@ fun RadarMainScreen(
                 DistrictMinimap(
                     districts = state.districtStatuses,
                     selectedDistrict = selectedDistrict,
+                    radarSource = state.districtRadarSource,
+                    isSwitchingSource = state.isSwitchingSource || state.isSwitchingDistrictSource,
+                    districtTimestampText = state.districtTimestampText,
                     userAddress = state.activeAddress,
                     showUserPin = showUserPin,
                     showRangeRings = showRangeRings,
+                    onSelectRadarSource = { viewModel.switchDistrictRadarSource(it) },
                     onTogglePin = { viewModel.toggleUserPin() },
                     onToggleRings = { viewModel.toggleRangeRings() },
                     onSelectDistrict = { viewModel.selectDistrict(it) },

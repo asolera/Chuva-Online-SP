@@ -712,19 +712,21 @@ fun RadarViewer(
  * o radar IAG-USP 36km (padrão) e o radar RainViewer (RadarMeteorológico).
  */
 @Composable
-private fun RadarSourceToggle(
+internal fun RadarSourceToggle(
     selectedSource: RadarSource,
     isSwitching: Boolean,
-    isOutsideUspCoverage: Boolean,
-    onSelectSource: (RadarSource) -> Unit
+    isOutsideUspCoverage: Boolean = false,
+    onSelectSource: (RadarSource) -> Unit,
+    testTagPrefix: String = "",
+    containerColor: Color = Color(0xFF0F1E36)
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = Color(0xFF0F1E36),
+        color = containerColor,
         border = BorderStroke(1.dp, Color(0xFF1E3A63)),
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("radar_source_toggle")
+            .testTag("${testTagPrefix}radar_source_toggle")
     ) {
         Row(
             modifier = Modifier
@@ -741,7 +743,7 @@ private fun RadarSourceToggle(
                 onClick = { onSelectSource(RadarSource.IAG_USP) },
                 modifier = Modifier
                     .weight(1f)
-                    .testTag("toggle_source_iag_usp")
+                    .testTag("${testTagPrefix}toggle_source_iag_usp")
             )
             RadarSourceSegmentButton(
                 label = stringResource(R.string.radar_source_rainviewer),
@@ -752,7 +754,7 @@ private fun RadarSourceToggle(
                 onClick = { onSelectSource(RadarSource.RAINVIEWER) },
                 modifier = Modifier
                     .weight(1f)
-                    .testTag("toggle_source_rainviewer")
+                    .testTag("${testTagPrefix}toggle_source_rainviewer")
             )
         }
     }
@@ -782,7 +784,7 @@ private fun RadarSourceSegmentButton(
         shape = RoundedCornerShape(10.dp),
         color = bgColor,
         modifier = modifier
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(enabled = enabled, onClick = onClick)
     ) {

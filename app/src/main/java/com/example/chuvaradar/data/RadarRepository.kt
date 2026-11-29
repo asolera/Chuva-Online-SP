@@ -24,7 +24,10 @@ data class RadarUiState(
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
     val isSwitchingSource: Boolean = false,
+    val isSwitchingDistrictSource: Boolean = false,
     val radarSource: RadarSource = RadarSource.IAG_USP,
+    val districtRadarSource: RadarSource = RadarSource.IAG_USP,
+    val districtTimestampText: String = "",
     val preferredRadarSource: RadarSource = RadarSource.IAG_USP,
     val radarBounds: RadarGeoBounds = RadarGeoBounds.USP_36KM,
     val isOutsideUspCoverage: Boolean = false,
@@ -110,6 +113,78 @@ class RadarRepository(
         refreshRadar(showLoadingIndicator = false, requestedSourceOverride = requestedSource)
     }
 
+    /**
+     * Alterna a fonte de radar utilizada no mapa "Distritos SP" (IAG-USP 36km <-> RainViewer).
+     * Se o endereço ativo estiver dentro da Grande SP, sincroniza também o radar principal.
+     * Caso o usuário esteja monitorando outra cidade paulista fora dos 36km, atualiza
+     * exclusivamente a camada dos 96 distritos da capital usando a fonte escolhida.
+     */
+    suspend fun switchDistrictRadarSource(requestedSource: RadarSource): Result<NowcastEstimate?> = withContext(Dispatchers.IO) {
+        val activeAddress = _uiState.value.activeAddress ?: preferencesDataStore.getActiveAddress()
+        val isInsideUsp = RadarGeoBounds.USP_36KM.contains(activeAddress.latitude, activeAddress.longitude)
+
+        if (isInsideUsp) {
+            return@withContext switchRadarSource(requestedSource).map { it }
+        }
+
+        _uiState.value = _uiState.value.copy(
+            isSwitchingDistrictSource = true,
+            districtRadarSource = requestedSource,
+            errorMessage = null
+        )
+
+        try {
+            val (statuses, timestamp) = computeCapitalDistrictStatuses(requestedSource)
+            _uiState.value = _uiState.value.copy(
+                isSwitchingDistrictSource = false,
+                districtRadarSource = requestedSource,
+                districtTimestampText = timestamp,
+                districtStatuses = statuses
+            )
+            Result.success(_uiState.value.nowcast)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.e(TAG, "Erro ao alternar fonte dos distritos: ${e.message}", e)
+            val sourceLabel = if (requestedSource == RadarSource.IAG_USP) "IAG-USP" else "RainViewer"
+            _uiState.value = _uiState.value.copy(
+                isSwitchingDistrictSource = false,
+                errorMessage = "Falha ao atualizar distritos com $sourceLabel: ${e.localizedMessage ?: "Erro de conexão"}"
+            )
+            Result.failure(e)
+        }
+    }
+
+    private fun computeCapitalDistrictStatuses(source: RadarSource): Pair<List<DistrictRainStatus>, String> {
+        val capitalBounds = RadarGeoBounds.USP_36KM
+        val capitalFrames = when (source) {
+            RadarSource.IAG_USP -> fetchIagUspFrames()
+            RadarSource.RAINVIEWER -> rainViewerProvider.fetchRadarFrames(capitalBounds)
+        }
+        val latestBitmap = capitalFrames.lastOrNull()?.bitmap
+            ?: throw IllegalStateException(
+                if (source == RadarSource.IAG_USP) {
+                    "Não foi possível carregar as imagens do radar IAG-USP para os distritos."
+                } else {
+                    "Não foi possível carregar as imagens do radar RainViewer para os distritos."
+                }
+            )
+        val motion = RadarAnalysisEngine.estimateMotionVector(
+            frames = capitalFrames,
+            source = source,
+            bounds = capitalBounds
+        )
+        val spDistricts = OpenStreetMapProvider.getDistricts(context)
+        val statuses = RadarAnalysisEngine.computeDistrictStatuses(
+            bitmap = latestBitmap,
+            customDistricts = spDistricts,
+            motionVector = motion,
+            source = source,
+            bounds = capitalBounds
+        )
+        val timestamp = capitalFrames.lastOrNull()?.timestampText ?: ""
+        return Pair(statuses, timestamp)
+    }
+
     suspend fun refreshRadar(
         showLoadingIndicator: Boolean = false,
         requestedSourceOverride: RadarSource? = null
@@ -191,18 +266,27 @@ class RadarRepository(
                 bounds = effectiveBounds
             )
 
-            // Distritos oficiais de SP (só faz sentido recalcular quando a janela cobre a Grande SP)
-            val districtStatuses = if (isInsideUsp) {
+            // Distritos oficiais de SP (sempre cobrindo a capital / USP 36km)
+            val districtSource: RadarSource
+            val districtTimestamp: String
+            val districtStatuses: List<DistrictRainStatus>
+            if (isInsideUsp) {
                 val spDistricts = OpenStreetMapProvider.getDistricts(context)
-                RadarAnalysisEngine.computeDistrictStatuses(
+                districtStatuses = RadarAnalysisEngine.computeDistrictStatuses(
                     bitmap = latestBitmap,
                     customDistricts = spDistricts,
                     motionVector = motion,
                     source = effectiveSource,
                     bounds = effectiveBounds
                 )
+                districtSource = effectiveSource
+                districtTimestamp = latestFrame?.timestampText ?: ""
             } else {
-                _uiState.value.districtStatuses
+                districtSource = _uiState.value.districtRadarSource
+                val existingStatuses = _uiState.value.districtStatuses
+                val computed = runCatching { computeCapitalDistrictStatuses(districtSource) }.getOrNull()
+                districtStatuses = computed?.first ?: existingStatuses
+                districtTimestamp = computed?.second ?: _uiState.value.districtTimestampText
             }
 
             val nowcast = RadarAnalysisEngine.computeNowcast(
@@ -222,7 +306,10 @@ class RadarRepository(
                 isLoading = false,
                 isRefreshing = false,
                 isSwitchingSource = false,
+                isSwitchingDistrictSource = false,
                 radarSource = effectiveSource,
+                districtRadarSource = districtSource,
+                districtTimestampText = districtTimestamp,
                 preferredRadarSource = preferred,
                 radarBounds = effectiveBounds,
                 isOutsideUspCoverage = !isInsideUsp,

@@ -40,10 +40,12 @@ import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -80,6 +82,7 @@ import androidx.compose.ui.unit.sp
 import com.example.chuvaradar.data.DistrictData
 import com.example.chuvaradar.data.DistrictRainStatus
 import com.example.chuvaradar.data.OpenStreetMapProvider
+import com.example.chuvaradar.data.RadarSource
 import com.example.chuvaradar.data.RainIntensity
 import com.example.chuvaradar.data.UserSavedAddress
 import com.example.chuvaradar.engine.RadarAnalysisEngine
@@ -107,9 +110,13 @@ fun getDistrictRainPercentageColor(fraction: Float): Color {
 fun DistrictMinimap(
     districts: List<DistrictRainStatus>,
     selectedDistrict: DistrictRainStatus?,
+    radarSource: RadarSource = RadarSource.IAG_USP,
+    isSwitchingSource: Boolean = false,
+    districtTimestampText: String = "",
     userAddress: UserSavedAddress? = null,
     showUserPin: Boolean = false,
     showRangeRings: Boolean = false,
+    onSelectRadarSource: (RadarSource) -> Unit = {},
     onTogglePin: () -> Unit = {},
     onToggleRings: () -> Unit = {},
     onSelectDistrict: (DistrictRainStatus?) -> Unit,
@@ -205,6 +212,18 @@ fun DistrictMinimap(
                 .fillMaxWidth()
                 .padding(16.dp)
         ) {
+            // 0. Seletor segmentado de Fonte do Radar: IAG-USP 36km <-> RainViewer
+            RadarSourceToggle(
+                selectedSource = radarSource,
+                isSwitching = isSwitchingSource,
+                isOutsideUspCoverage = false,
+                onSelectSource = onSelectRadarSource,
+                testTagPrefix = "district_",
+                containerColor = Color(0xFF070F1E)
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
             // 1. Header do Minimapa
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -226,6 +245,26 @@ fun DistrictMinimap(
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFF94A3B8)
+                    )
+                }
+
+                val sourceShort = if (radarSource == RadarSource.RAINVIEWER) "RainViewer" else "IAG-USP"
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0xFF1E293B),
+                    border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.35f)),
+                    modifier = Modifier.testTag("district_source_badge")
+                ) {
+                    Text(
+                        text = if (districtTimestampText.isNotBlank()) {
+                            "$sourceShort • $districtTimestampText"
+                        } else {
+                            sourceShort
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF38BDF8),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
             }
@@ -738,7 +777,46 @@ fun DistrictMinimap(
                     }
                 }
 
+                // Indicador de carregamento ao alternar fonte dos distritos
+                if (isSwitchingSource) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.4f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xEE070F1E),
+                            border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.5f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color(0xFF38BDF8)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (radarSource == RadarSource.RAINVIEWER) {
+                                        "Atualizando distritos (RainViewer)..."
+                                    } else {
+                                        "Atualizando distritos (IAG-USP)..."
+                                    },
+                                    color = Color(0xFF38BDF8),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Legenda de modo no rodapé do mapa
+                val sourceTag = if (radarSource == RadarSource.RAINVIEWER) "RainViewer" else "IAG-USP"
                 Surface(
                     shape = RoundedCornerShape(6.dp),
                     color = Color.Black.copy(alpha = 0.8f),
@@ -748,9 +826,9 @@ fun DistrictMinimap(
                 ) {
                     Text(
                         text = when (forecastMode) {
-                            1 -> "Modo: Previsão (+30m) • Toque para inspecionar"
-                            2 -> "Modo: Previsão (+60m) • Toque para inspecionar"
-                            else -> "Modo: Agora (Radar) • Toque para inspecionar"
+                            1 -> "$sourceTag • +30m • Toque para inspecionar"
+                            2 -> "$sourceTag • +60m • Toque para inspecionar"
+                            else -> "$sourceTag • Agora • Toque para inspecionar"
                         },
                         fontSize = 10.sp,
                         color = Color(0xFFCBD5E1),

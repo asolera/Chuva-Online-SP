@@ -115,6 +115,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshRadar(showLoading: Boolean = false) {
         viewModelScope.launch {
             val result = repository.refreshRadar(showLoadingIndicator = showLoading)
+            syncSelectedDistrict()
             val state = repository.uiState.value
             val isLiveRaining = !state.isDataOutdated && state.nowcast?.isRainingNow == true
             weatherForecastRepository.updateLiveRadarRainStatus(isLiveRaining)
@@ -133,6 +134,7 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     fun switchRadarSource(source: RadarSource) {
         viewModelScope.launch {
             val result = repository.switchRadarSource(source)
+            syncSelectedDistrict()
             val state = repository.uiState.value
             val isLiveRaining = !state.isDataOutdated && state.nowcast?.isRainingNow == true
             weatherForecastRepository.updateLiveRadarRainStatus(isLiveRaining)
@@ -141,6 +143,34 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                 result.getOrNull(),
                 state.cityCoverage?.totalRainPercent
             )
+        }
+    }
+
+    /**
+     * Alterna entre IAG-USP 36km e RainViewer no mapa de Distritos SP.
+     */
+    fun switchDistrictRadarSource(source: RadarSource) {
+        viewModelScope.launch {
+            val result = repository.switchDistrictRadarSource(source)
+            syncSelectedDistrict()
+            val state = repository.uiState.value
+            if (!state.isOutsideUspCoverage) {
+                val isLiveRaining = !state.isDataOutdated && state.nowcast?.isRainingNow == true
+                weatherForecastRepository.updateLiveRadarRainStatus(isLiveRaining)
+                ChuvaRadarWidgetProvider.updateAllWidgets(
+                    getApplication(),
+                    result.getOrNull(),
+                    state.cityCoverage?.totalRainPercent
+                )
+            }
+        }
+    }
+
+    private fun syncSelectedDistrict() {
+        val currentSelectedId = _selectedDistrict.value?.id ?: return
+        val updated = repository.uiState.value.districtStatuses.firstOrNull { it.id == currentSelectedId }
+        if (updated != null) {
+            _selectedDistrict.value = updated
         }
     }
 
