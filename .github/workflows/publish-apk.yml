@@ -33,7 +33,14 @@ jobs:
           SHA_PATH="apk-distribution/app-debug.apk.sha256"
           CHUNKS_DIR="apk-distribution/chunks"
 
+          NEED_REASSEMBLE=false
           if [ ! -s "$APK_PATH" ]; then
+            NEED_REASSEMBLE=true
+          elif [ -s "$SHA_PATH" ] && ! (cd apk-distribution && sha256sum -c --status app-debug.apk.sha256); then
+            NEED_REASSEMBLE=true
+          fi
+
+          if [ "$NEED_REASSEMBLE" = "true" ]; then
             shopt -s nullglob
             CHUNKS=( "$CHUNKS_DIR"/chunk-*.bin )
             shopt -u nullglob
