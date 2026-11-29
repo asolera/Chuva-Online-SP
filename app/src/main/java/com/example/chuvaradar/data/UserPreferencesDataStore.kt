@@ -25,6 +25,8 @@ class UserPreferencesDataStore(private val context: Context) {
         private val KEY_FULL_ADDRESS = stringPreferencesKey("full_address")
         private val KEY_LATITUDE = doublePreferencesKey("latitude")
         private val KEY_LONGITUDE = doublePreferencesKey("longitude")
+        private val KEY_MUNICIPALITY_NAME = stringPreferencesKey("municipality_name")
+        private val KEY_IBGE_CODE = stringPreferencesKey("ibge_code")
         private val KEY_NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
         private val KEY_BACKGROUND_SYNC_ENABLED = booleanPreferencesKey("background_sync_enabled")
         private val KEY_LAST_NOTIFICATION_MILLIS = longPreferencesKey("last_notification_millis")
@@ -37,7 +39,20 @@ class UserPreferencesDataStore(private val context: Context) {
         val fullAddress = prefs[KEY_FULL_ADDRESS] ?: "Av. Paulista, 1000 - Bela Vista, São Paulo - SP"
         val lat = prefs[KEY_LATITUDE] ?: -23.5615
         val lon = prefs[KEY_LONGITUDE] ?: -46.6560
-        UserSavedAddress(id, label, fullAddress, lat, lon, isSelected = true)
+        val municipalityName = prefs[KEY_MUNICIPALITY_NAME]?.takeIf { it.isNotBlank() }
+            ?: if (id == "default_paulista") "São Paulo" else null
+        val ibgeCode = prefs[KEY_IBGE_CODE]?.takeIf { it.isNotBlank() }
+            ?: if (id == "default_paulista") "3550308" else null
+        UserSavedAddress(
+            id = id,
+            label = label,
+            fullAddress = fullAddress,
+            latitude = lat,
+            longitude = lon,
+            isSelected = true,
+            municipalityName = municipalityName,
+            ibgeCode = ibgeCode
+        )
     }
 
     val recentAddressesFlow: Flow<List<UserSavedAddress>> = context.dataStore.data.map { prefs ->
@@ -57,7 +72,9 @@ class UserPreferencesDataStore(private val context: Context) {
                             fullAddress = obj.optString("fullAddress", ""),
                             latitude = obj.optDouble("latitude", 0.0),
                             longitude = obj.optDouble("longitude", 0.0),
-                            isSelected = false
+                            isSelected = false,
+                            municipalityName = obj.optString("municipalityName", "").takeIf { it.isNotBlank() },
+                            ibgeCode = obj.optString("ibgeCode", "").takeIf { it.isNotBlank() }
                         )
                     )
                 }
@@ -87,6 +104,16 @@ class UserPreferencesDataStore(private val context: Context) {
             prefs[KEY_FULL_ADDRESS] = address.fullAddress
             prefs[KEY_LATITUDE] = address.latitude
             prefs[KEY_LONGITUDE] = address.longitude
+            if (!address.municipalityName.isNullOrBlank()) {
+                prefs[KEY_MUNICIPALITY_NAME] = address.municipalityName
+            } else {
+                prefs.remove(KEY_MUNICIPALITY_NAME)
+            }
+            if (!address.ibgeCode.isNullOrBlank()) {
+                prefs[KEY_IBGE_CODE] = address.ibgeCode
+            } else {
+                prefs.remove(KEY_IBGE_CODE)
+            }
 
             // Salva no histórico de recentes (mais recente para o mais antigo)
             val currentJson = prefs[KEY_RECENT_ADDRESSES_JSON] ?: ""
@@ -106,7 +133,9 @@ class UserPreferencesDataStore(private val context: Context) {
                             label = obj.optString("label", ""),
                             fullAddress = obj.optString("fullAddress", ""),
                             latitude = obj.optDouble("latitude", 0.0),
-                            longitude = obj.optDouble("longitude", 0.0)
+                            longitude = obj.optDouble("longitude", 0.0),
+                            municipalityName = obj.optString("municipalityName", "").takeIf { it.isNotBlank() },
+                            ibgeCode = obj.optString("ibgeCode", "").takeIf { it.isNotBlank() }
                         )
                         // Evita duplicatas pelo label ou coordenadas muito próximas
                         val isDuplicate = prev.label.equals(address.label, ignoreCase = true) ||
@@ -131,6 +160,8 @@ class UserPreferencesDataStore(private val context: Context) {
                 obj.put("fullAddress", item.fullAddress)
                 obj.put("latitude", item.latitude)
                 obj.put("longitude", item.longitude)
+                if (!item.municipalityName.isNullOrBlank()) obj.put("municipalityName", item.municipalityName)
+                if (!item.ibgeCode.isNullOrBlank()) obj.put("ibgeCode", item.ibgeCode)
                 newArray.put(obj)
             }
             prefs[KEY_RECENT_ADDRESSES_JSON] = newArray.toString()

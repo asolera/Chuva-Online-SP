@@ -25,4 +25,16 @@
     <string name="forecast_source_title">Fonte aberta: Open-Meteo Weather API</string>
     <string name="forecast_source_url_label">open-meteo.com • Previsão horária e 8 dias</string>
     <string name="forecast_open_source_desc">Abrir site da Open-Meteo</string>
+    <string name="inmet_alerts_title">Alertas Oficiais INMET</string>
+    <string name="inmet_alerts_loading">Verificando alertas INMET para %1$s…</string>
+    <string name="inmet_alerts_none_for_city">Sem alertas INMET para %1$s</string>
+    <string name="inmet_alerts_clear_desc">Sem alertas meteorológicos ativos</string>
+    <string name="inmet_alerts_refresh_desc">Atualizar alertas oficiais do INMET</string>
+    <string name="inmet_alerts_risks_label">Riscos previstos:</string>
+    <string name="inmet_alerts_instructions_label">Instruções de segurança:</string>
+    <string name="inmet_alerts_source_footer">Fonte oficial: INMET via radarmeteorologico.com.br</string>
+    <string name="inmet_alerts_open_source_desc">Abrir portal RadarMeteorológico</string>
+    <string name="radar_source_usp">IAG-USP 36km</string>
+    <string name="radar_source_rainviewer">RainViewer</string>
+    <string name="radar_switch_to_rainviewer">Alternar para RainViewer</string>
 </resources>

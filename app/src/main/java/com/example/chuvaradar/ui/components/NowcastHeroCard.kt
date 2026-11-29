@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.chuvaradar.data.CityRainCoverage
 import com.example.chuvaradar.data.NowcastEstimate
+import com.example.chuvaradar.data.RadarSource
 import com.example.chuvaradar.data.RainIntensity
 import com.example.chuvaradar.data.TimelineProjection
 import kotlin.math.roundToInt
@@ -53,6 +54,7 @@ import kotlin.math.roundToInt
 fun NowcastHeroCard(
     nowcast: NowcastEstimate?,
     cityCoverage: CityRainCoverage?,
+    isOutsideUspCoverage: Boolean = false,
     onAddressClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -147,9 +149,10 @@ fun NowcastHeroCard(
                                 .background(if (isOutdated) Color(0xFFF59E0B) else Color(0xFF10B981))
                         )
                         Spacer(modifier = Modifier.width(6.dp))
+                        val sourceTag = if (nowcast?.radarSource == RadarSource.RAINVIEWER) "RainViewer" else "IAG-USP"
                         Text(
-                            text = if (isOutdated) "Radar: ${nowcast?.lastScanTimeText ?: "--:--"} (${nowcast?.dataAgeDescription ?: "desatualizado"})"
-                                   else "Radar: ${nowcast?.lastScanTimeText ?: "--:--"}",
+                            text = if (isOutdated) "$sourceTag: ${nowcast?.lastScanTimeText ?: "--:--"} (${nowcast?.dataAgeDescription ?: "desatualizado"})"
+                                   else "$sourceTag: ${nowcast?.lastScanTimeText ?: "--:--"}",
                             fontSize = 11.sp,
                             fontWeight = if (isOutdated) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (isOutdated) Color(0xFFFDE68A) else Color(0xFF94A3B8)
@@ -283,7 +286,11 @@ fun NowcastHeroCard(
                     Spacer(modifier = Modifier.width(6.dp))
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = "${cityCoverage?.totalRainPercent?.toInt() ?: 0}% da Grande SP",
+                            text = if (isOutsideUspCoverage) {
+                                "${cityCoverage?.totalRainPercent?.toInt() ?: 0}% da região"
+                            } else {
+                                "${cityCoverage?.totalRainPercent?.toInt() ?: 0}% da Grande SP"
+                            },
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White

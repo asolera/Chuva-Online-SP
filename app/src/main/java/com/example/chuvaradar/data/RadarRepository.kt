@@ -23,6 +23,14 @@ import java.util.regex.Pattern
 data class RadarUiState(
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
+    val isSwitchingSource: Boolean = false,
+    val radarSource: RadarSource = RadarSource.IAG_USP,
+    val preferredRadarSource: RadarSource = RadarSource.IAG_USP,
+    val radarBounds: RadarGeoBounds = RadarGeoBounds.USP_36KM,
+    val isOutsideUspCoverage: Boolean = false,
+    val sourceNoticeMessage: String? = null,
+    val customStandardBasemap: Bitmap? = null,
+    val customDarkBasemap: Bitmap? = null,
     val frames: List<RadarScanFrame> = emptyList(),
     val activeFrameIndex: Int = 0,
     val nowcast: NowcastEstimate? = null,
@@ -64,79 +72,101 @@ class RadarRepository(
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
+    private val rainViewerProvider = RainViewerProvider(context, httpClient)
+
     private val _uiState = MutableStateFlow(RadarUiState(isLoading = true))
     val uiState: StateFlow<RadarUiState> = _uiState.asStateFlow()
 
     private val cacheDir = File(context.cacheDir, "radar_frames").apply { mkdirs() }
 
-    suspend fun refreshRadar(showLoadingIndicator: Boolean = false): Result<NowcastEstimate> = withContext(Dispatchers.IO) {
-        try {
-            if (showLoadingIndicator) {
-                _uiState.value = _uiState.value.copy(isLoading = true, errorMessage = null)
+    /**
+     * Altera a fonte de radar desejada pelo usuário (IAG-USP padrão ou RainViewer).
+     * Se o endereço ativo estiver fora do raio de 36km da USP, explica o limite e mantém RainViewer.
+     */
+    suspend fun switchRadarSource(requestedSource: RadarSource): Result<NowcastEstimate> = withContext(Dispatchers.IO) {
+        val activeAddress = _uiState.value.activeAddress ?: preferencesDataStore.getActiveAddress()
+        val isInsideUsp = RadarGeoBounds.USP_36KM.contains(activeAddress.latitude, activeAddress.longitude)
+
+        if (requestedSource == RadarSource.IAG_USP && !isInsideUsp) {
+            val cityLabel = activeAddress.municipalityName ?: activeAddress.label
+            _uiState.value = _uiState.value.copy(
+                sourceNoticeMessage = "$cityLabel está fora do raio de 36km do radar IAG-USP. Mantendo o radar RainViewer (Estado de SP)."
+            )
+            val currentNowcast = _uiState.value.nowcast
+            return@withContext if (currentNowcast != null) {
+                Result.success(currentNowcast)
             } else {
-                _uiState.value = _uiState.value.copy(isRefreshing = true, errorMessage = null)
+                refreshRadar(showLoadingIndicator = false, requestedSourceOverride = RadarSource.RAINVIEWER)
             }
+        }
 
+        _uiState.value = _uiState.value.copy(
+            preferredRadarSource = requestedSource,
+            isSwitchingSource = true,
+            sourceNoticeMessage = null,
+            errorMessage = null
+        )
+
+        refreshRadar(showLoadingIndicator = false, requestedSourceOverride = requestedSource)
+    }
+
+    suspend fun refreshRadar(
+        showLoadingIndicator: Boolean = false,
+        requestedSourceOverride: RadarSource? = null
+    ): Result<NowcastEstimate> = withContext(Dispatchers.IO) {
+        try {
             val activeAddress = preferencesDataStore.getActiveAddress()
+            val isInsideUsp = RadarGeoBounds.USP_36KM.contains(activeAddress.latitude, activeAddress.longitude)
+            val preferred = requestedSourceOverride ?: _uiState.value.preferredRadarSource
 
-            // 1. Consulta a página do IAG para obter total de frames e timestamp da legenda
-            val pageInfo = fetchPageMetadata()
-            val numFrames = pageInfo.numLayers.coerceIn(5, 12)
+            val effectiveSource: RadarSource
+            val effectiveBounds: RadarGeoBounds
+            val autoNotice: String?
 
-            // 2. Faz download dos frames e extrai data/hora real de cada imagem
-            val frames = mutableListOf<RadarScanFrame>()
-            val dateFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
-            val baseTime = System.currentTimeMillis()
-
-            for (i in 1..numFrames) {
-                val imageUrl = "$BASE_IMAGE_LOOP_URL$i.png"
-                val result = downloadOrGetCachedBitmap(
-                    frameIndex = i,
-                    url = imageUrl,
-                    htmlLegenda = if (i == numFrames) pageInfo.latestTimestampText else null
+            if (isInsideUsp) {
+                effectiveSource = preferred
+                effectiveBounds = RadarGeoBounds.USP_36KM
+                autoNotice = null
+            } else {
+                effectiveSource = RadarSource.RAINVIEWER
+                effectiveBounds = RadarGeoBounds.forCenter(
+                    centerLat = activeAddress.latitude,
+                    centerLon = activeAddress.longitude,
+                    halfSpanKm = 55.0
                 )
-
-                val parsed = result.parsedTimestamp
-                val frameTimeMillis = parsed?.timestampMillis ?: (baseTime - (numFrames - i) * 3 * 60000L)
-                val timeLabel = parsed?.formattedLocalTime ?: dateFormat.format(Date(frameTimeMillis))
-                val isFrameOutdated = parsed?.isOutdated ?: false
-                val fullDateTime = parsed?.formattedFullDateTime ?: timeLabel
-                val ageDesc = parsed?.let { RadarTimestampParser.formatDataAgeDescription(it.ageMinutes) } ?: ""
-
-                frames.add(
-                    RadarScanFrame(
-                        frameIndex = i,
-                        url = imageUrl,
-                        timestampText = timeLabel,
-                        timestampMillis = frameTimeMillis,
-                        bitmap = result.bitmap,
-                        isOutdated = isFrameOutdated,
-                        fullDateTimeText = fullDateTime,
-                        dataAgeDescription = ageDesc
-                    )
-                )
+                val cityLabel = activeAddress.municipalityName ?: activeAddress.label
+                autoNotice = "Exibindo radar RainViewer para $cityLabel (fora do alcance de 36km do IAG-USP)."
             }
 
-            // 2.1 Aplica supressão de Clutter Estático multitemporal entre os frames da animação
-            // para eliminar reflexões permanentes de relevo/torres que ficam estáticas o dia inteiro
-            val validBitmaps = frames.mapNotNull { it.bitmap }
-            if (validBitmaps.size >= 4) {
-                val cleanedBitmaps = RadarAnalysisEngine.suppressStaticClutter(validBitmaps)
-                var bmpIdx = 0
-                for (idx in frames.indices) {
-                    if (frames[idx].bitmap != null && bmpIdx < cleanedBitmaps.size) {
-                        frames[idx] = frames[idx].copy(bitmap = cleanedBitmaps[bmpIdx])
-                        bmpIdx++
-                    }
-                }
+            _uiState.value = _uiState.value.copy(
+                isLoading = showLoadingIndicator,
+                isRefreshing = !showLoadingIndicator,
+                errorMessage = null
+            )
+
+            // Carrega frames conforme fonte efetiva
+            val frames: List<RadarScanFrame> = when (effectiveSource) {
+                RadarSource.IAG_USP -> fetchIagUspFrames()
+                RadarSource.RAINVIEWER -> rainViewerProvider.fetchRadarFrames(effectiveBounds)
             }
 
             val latestBitmap = frames.lastOrNull()?.bitmap
-            if (latestBitmap == null) {
-                throw IllegalStateException("Não foi possível carregar as imagens do radar IAG-USP.")
+                ?: throw IllegalStateException(
+                    if (effectiveSource == RadarSource.IAG_USP) {
+                        "Não foi possível carregar as imagens do radar IAG-USP."
+                    } else {
+                        "Não foi possível carregar as imagens do radar RainViewer."
+                    }
+                )
+
+            // Para cidades paulistas fora dos 36km da Grande SP, busca/carrega mapa base OSM dinâmico
+            val (customStdBasemap, customDarkBasemap) = if (!isInsideUsp) {
+                rainViewerProvider.fetchOrGetCityBasemaps(effectiveBounds)
+            } else {
+                Pair(null, null)
             }
 
-            // 2.2 Avalia se as imagens do radar estão desatualizadas (acima de 1 hora)
+            // Avalia se as imagens estão desatualizadas (> 1 hora)
             val latestFrame = frames.lastOrNull()
             val isDataOutdated = latestFrame?.isOutdated == true
             val dataAgeMinutes = latestFrame?.timestampMillis?.let {
@@ -150,13 +180,31 @@ class RadarRepository(
             } ?: ""
 
             val outdatedMessage = if (isDataOutdated) {
-                "Imagens do radar IAG-USP desatualizadas há $dataAgeDescription (captura de $fullScanDateTime). O servidor do radar está com atraso de transmissão. Alertas de chuva em tempo real foram suspensos para evitar alarmes falsos."
+                val srcLabel = if (effectiveSource == RadarSource.IAG_USP) "IAG-USP" else "RainViewer"
+                "Imagens do radar $srcLabel desatualizadas há $dataAgeDescription (captura de $fullScanDateTime). O servidor do radar está com atraso de transmissão."
             } else null
 
-            val cityCoverage = RadarAnalysisEngine.computeCityCoverage(latestBitmap)
-            val motion = RadarAnalysisEngine.estimateMotionVector(frames)
-            val spDistricts = OpenStreetMapProvider.getDistricts(context)
-            val districtStatuses = RadarAnalysisEngine.computeDistrictStatuses(latestBitmap, spDistricts, motion)
+            val cityCoverage = RadarAnalysisEngine.computeCityCoverage(latestBitmap, source = effectiveSource)
+            val motion = RadarAnalysisEngine.estimateMotionVector(
+                frames = frames,
+                source = effectiveSource,
+                bounds = effectiveBounds
+            )
+
+            // Distritos oficiais de SP (só faz sentido recalcular quando a janela cobre a Grande SP)
+            val districtStatuses = if (isInsideUsp) {
+                val spDistricts = OpenStreetMapProvider.getDistricts(context)
+                RadarAnalysisEngine.computeDistrictStatuses(
+                    bitmap = latestBitmap,
+                    customDistricts = spDistricts,
+                    motionVector = motion,
+                    source = effectiveSource,
+                    bounds = effectiveBounds
+                )
+            } else {
+                _uiState.value.districtStatuses
+            }
+
             val nowcast = RadarAnalysisEngine.computeNowcast(
                 frames = frames,
                 userLat = activeAddress.latitude,
@@ -165,12 +213,22 @@ class RadarRepository(
                 isOutdated = isDataOutdated,
                 dataAgeMinutes = dataAgeMinutes,
                 dataAgeDescription = dataAgeDescription,
-                fullScanDateTimeText = fullScanDateTime
+                fullScanDateTimeText = fullScanDateTime,
+                source = effectiveSource,
+                bounds = effectiveBounds
             )
 
             _uiState.value = RadarUiState(
                 isLoading = false,
                 isRefreshing = false,
+                isSwitchingSource = false,
+                radarSource = effectiveSource,
+                preferredRadarSource = preferred,
+                radarBounds = effectiveBounds,
+                isOutsideUspCoverage = !isInsideUsp,
+                sourceNoticeMessage = autoNotice,
+                customStandardBasemap = customStdBasemap,
+                customDarkBasemap = customDarkBasemap,
                 frames = frames,
                 activeFrameIndex = frames.size - 1,
                 nowcast = nowcast,
@@ -189,10 +247,16 @@ class RadarRepository(
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             Log.e(TAG, "Erro ao atualizar radar: ${e.message}", e)
+            val sourceLabel = if ((requestedSourceOverride ?: _uiState.value.radarSource) == RadarSource.IAG_USP) {
+                "radar IAG-USP"
+            } else {
+                "radar RainViewer"
+            }
             _uiState.value = _uiState.value.copy(
                 isLoading = false,
                 isRefreshing = false,
-                errorMessage = "Falha ao conectar com radar IAG-USP: ${e.localizedMessage ?: "Erro de conexão"}"
+                isSwitchingSource = false,
+                errorMessage = "Falha ao conectar com $sourceLabel: ${e.localizedMessage ?: "Erro de conexão"}"
             )
             Result.failure(e)
         }
@@ -200,26 +264,42 @@ class RadarRepository(
 
     suspend fun updateActiveAddress(address: UserSavedAddress) = withContext(Dispatchers.IO) {
         preferencesDataStore.saveActiveAddress(address)
-        val currentFrames = _uiState.value.frames
-        if (currentFrames.isNotEmpty()) {
-            val latestFrame = currentFrames.lastOrNull()
-            val isOutdated = _uiState.value.isDataOutdated || (latestFrame?.isOutdated == true)
+        val currentState = _uiState.value
+        val wasOutsideUsp = currentState.isOutsideUspCoverage
+        val isNowInsideUsp = RadarGeoBounds.USP_36KM.contains(address.latitude, address.longitude)
+
+        // Se saiu ou entrou na área de 36km da USP, ou está em outra cidade fora da caixa atual,
+        // recarrega o radar para a nova janela geográfica / fonte apropriada.
+        val needsViewportReload = currentState.frames.isEmpty() ||
+            (wasOutsideUsp != !isNowInsideUsp) ||
+            (!isNowInsideUsp && !currentState.radarBounds.contains(address.latitude, address.longitude)) ||
+            (!isNowInsideUsp)
+
+        if (needsViewportReload) {
+            // Ao voltar para a Grande SP, restaura a fonte preferida (padrão IAG-USP)
+            refreshRadar(
+                showLoadingIndicator = false,
+                requestedSourceOverride = if (isNowInsideUsp) currentState.preferredRadarSource else RadarSource.RAINVIEWER
+            )
+        } else {
+            val latestFrame = currentState.frames.lastOrNull()
+            val isOutdated = currentState.isDataOutdated || (latestFrame?.isOutdated == true)
             val nowcast = RadarAnalysisEngine.computeNowcast(
-                frames = currentFrames,
+                frames = currentState.frames,
                 userLat = address.latitude,
                 userLon = address.longitude,
                 addressLabel = address.label,
                 isOutdated = isOutdated,
-                dataAgeMinutes = _uiState.value.dataAgeMinutes,
-                dataAgeDescription = _uiState.value.dataAgeDescription,
-                fullScanDateTimeText = latestFrame?.fullDateTimeText ?: latestFrame?.timestampText ?: ""
+                dataAgeMinutes = currentState.dataAgeMinutes,
+                dataAgeDescription = currentState.dataAgeDescription,
+                fullScanDateTimeText = latestFrame?.fullDateTimeText ?: latestFrame?.timestampText ?: "",
+                source = currentState.radarSource,
+                bounds = currentState.radarBounds
             )
-            _uiState.value = _uiState.value.copy(
+            _uiState.value = currentState.copy(
                 activeAddress = address,
                 nowcast = nowcast
             )
-        } else {
-            refreshRadar(showLoadingIndicator = true)
         }
     }
 
@@ -228,6 +308,61 @@ class RadarRepository(
         if (count > 0 && index in 0 until count) {
             _uiState.value = _uiState.value.copy(activeFrameIndex = index)
         }
+    }
+
+    private fun fetchIagUspFrames(): List<RadarScanFrame> {
+        // 1. Consulta a página do IAG para obter total de frames e timestamp da legenda
+        val pageInfo = fetchPageMetadata()
+        val numFrames = pageInfo.numLayers.coerceIn(5, 12)
+
+        // 2. Faz download dos frames e extrai data/hora real de cada imagem
+        val frames = mutableListOf<RadarScanFrame>()
+        val dateFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+        val baseTime = System.currentTimeMillis()
+
+        for (i in 1..numFrames) {
+            val imageUrl = "$BASE_IMAGE_LOOP_URL$i.png"
+            val result = downloadOrGetCachedBitmap(
+                frameIndex = i,
+                url = imageUrl,
+                htmlLegenda = if (i == numFrames) pageInfo.latestTimestampText else null
+            )
+
+            val parsed = result.parsedTimestamp
+            val frameTimeMillis = parsed?.timestampMillis ?: (baseTime - (numFrames - i) * 3 * 60000L)
+            val timeLabel = parsed?.formattedLocalTime ?: dateFormat.format(Date(frameTimeMillis))
+            val isFrameOutdated = parsed?.isOutdated ?: false
+            val fullDateTime = parsed?.formattedFullDateTime ?: timeLabel
+            val ageDesc = parsed?.let { RadarTimestampParser.formatDataAgeDescription(it.ageMinutes) } ?: ""
+
+            frames.add(
+                RadarScanFrame(
+                    frameIndex = i,
+                    url = imageUrl,
+                    timestampText = timeLabel,
+                    timestampMillis = frameTimeMillis,
+                    bitmap = result.bitmap,
+                    isOutdated = isFrameOutdated,
+                    fullDateTimeText = fullDateTime,
+                    dataAgeDescription = ageDesc
+                )
+            )
+        }
+
+        // 2.1 Supressão de Clutter Estático multitemporal entre os frames da animação
+        val validBitmaps = frames.mapNotNull { it.bitmap }
+        if (validBitmaps.size >= 4) {
+            val cleanedBitmaps = RadarAnalysisEngine.suppressStaticClutter(validBitmaps)
+            var bmpIdx = 0
+            for (idx in frames.indices) {
+                if (frames[idx].bitmap != null && bmpIdx < cleanedBitmaps.size) {
+                    frames[idx] = frames[idx].copy(bitmap = cleanedBitmaps[bmpIdx])
+                    bmpIdx++
+                }
+            }
+        }
+
+        return frames
     }
 
     private data class PageMetadata(
@@ -245,7 +380,6 @@ class RadarRepository(
             val response = httpClient.newCall(request).execute()
             val html = response.body?.string() ?: ""
 
-            // Procura data-args="10,9"
             val numLayers: Int
             val argsMatcher = Pattern.compile("data-args=[\"'](\\d+)").matcher(html)
             numLayers = if (argsMatcher.find()) {
@@ -254,7 +388,6 @@ class RadarRepository(
                 10
             }
 
-            // Procura legenda: <div id="legenda">... 2026-11-07 as 17:36 HL ...</div>
             val legendaMatcher = Pattern.compile("id=[\"']legenda[\"'][^>]*>(.*?)</div>", Pattern.DOTALL).matcher(html)
             var timeText = ""
             if (legendaMatcher.find()) {
@@ -308,7 +441,6 @@ class RadarRepository(
             Log.w(TAG, "Falha no download do frame $frameIndex, tentando cache local: ${e.message}")
         }
 
-        // Tenta usar cache em disco se download falhar
         if (cacheFile.exists()) {
             val rawBitmap = BitmapFactory.decodeFile(cacheFile.absolutePath)
             if (rawBitmap != null) {
@@ -324,11 +456,6 @@ class RadarRepository(
         return FrameFetchResult(null, null)
     }
 
-    /**
-     * Remove o fundo preto/cinza escuro da imagem do radar IAG-USP, tornando-o transparente
-     * para que a camada cartográfica com a cidade de São Paulo (rios, vias e distritos)
-     * fique nítida e visível sob os ecos de chuva.
-     */
     private fun makeRadarTransparent(source: Bitmap): Bitmap {
         val width = source.width
         val height = source.height
@@ -352,16 +479,14 @@ class RadarRepository(
             val diffRB = Math.abs(r - b)
             val maxDiff = Math.max(Math.max(diffRG, diffGB), diffRB)
 
-            // Tons neutros/escuros (fundo preto do radar, anéis cinza ou borda branca)
             if (maxDiff <= 22 || (r < 40 && g < 40 && b < 40)) {
-                pixels[i] = 0 // Transparente
+                pixels[i] = 0
             } else {
-                pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b // Ecos de chuva
+                pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
             }
         }
 
         val baseTransparent = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
-        // Aplica o filtro de despeckle e mitigação de ruídos de solo (ground clutter)
         return RadarAnalysisEngine.filterRadarClutterAndNoise(baseTransparent)
     }
 }

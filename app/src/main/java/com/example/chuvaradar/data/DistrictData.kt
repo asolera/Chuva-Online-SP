@@ -89,15 +89,15 @@ object DistrictData {
     val zones = listOf("Todos", "Centro", "Zona Norte", "Zona Sul", "Zona Leste", "Zona Oeste")
 
     val quickAddressPresets = listOf(
-        UserSavedAddress("p1", "Av. Paulista", "Av. Paulista, 1000, Bela Vista, São Paulo", -23.5615, -46.6560),
-        UserSavedAddress("p2", "Centro / Sé", "Praça da Sé, Centro, São Paulo", -23.5505, -46.6333),
-        UserSavedAddress("p3", "Pinheiros", "Rua dos Pinheiros, Pinheiros, São Paulo", -23.5670, -46.7000),
-        UserSavedAddress("p4", "Itaquera", "Arena Corinthians, Itaquera, São Paulo", -23.5350, -46.4550),
-        UserSavedAddress("p5", "Santana", "Rua Voluntários da Pátria, Santana, São Paulo", -23.5000, -46.6300),
-        UserSavedAddress("p6", "Santo Amaro", "Largo Treze de Maio, Santo Amaro, São Paulo", -23.6520, -46.7050),
-        UserSavedAddress("p7", "Morumbi", "Estádio do Morumbi, São Paulo", -23.6000, -46.7200),
-        UserSavedAddress("p8", "USP / Butantã", "Cidade Universitária, USP, São Paulo", -23.5587, -46.7314),
-        UserSavedAddress("p9", "ABC / Sto André", "Centro, Santo André, SP", -23.6580, -46.5320),
-        UserSavedAddress("p10", "Guarulhos", "Centro, Guarulhos, SP", -23.4628, -46.5333)
+        UserSavedAddress("p1", "Av. Paulista", "Av. Paulista, 1000, Bela Vista, São Paulo - SP", -23.5615, -46.6560, municipalityName = "São Paulo", ibgeCode = "3550308"),
+        UserSavedAddress("p2", "Centro / Sé", "Praça da Sé, Centro, São Paulo - SP", -23.5505, -46.6333, municipalityName = "São Paulo", ibgeCode = "3550308"),
+        UserSavedAddress("p3", "Pinheiros", "Rua dos Pinheiros, Pinheiros, São Paulo - SP", -23.5670, -46.7000, municipalityName = "São Paulo", ibgeCode = "3550308"),
+        UserSavedAddress("p4", "Itaquera", "Arena Corinthians, Itaquera, São Paulo - SP", -23.5350, -46.4550, municipalityName = "São Paulo", ibgeCode = "3550308"),
+        UserSavedAddress("p5", "Santana", "Rua Voluntários da Pátria, Santana, São Paulo - SP", -23.5000, -46.6300, municipalityName = "São Paulo", ibgeCode = "3550308"),
+        UserSavedAddress("p6", "Santo Amaro", "Largo Treze de Maio, Santo Amaro, São Paulo - SP", -23.6520, -46.7050, municipalityName = "São Paulo", ibgeCode = "3550308"),
+        UserSavedAddress("p7", "Morumbi", "Estádio do Morumbi, São Paulo - SP", -23.6000, -46.7200, municipalityName = "São Paulo", ibgeCode = "3550308"),
+        UserSavedAddress("p8", "USP / Butantã", "Cidade Universitária, USP, São Paulo - SP", -23.5587, -46.7314, municipalityName = "São Paulo", ibgeCode = "3550308"),
+        UserSavedAddress("p9", "ABC / Sto André", "Centro, Santo André - SP", -23.6580, -46.5320, municipalityName = "Santo André", ibgeCode = "3547809"),
+        UserSavedAddress("p10", "Guarulhos", "Centro, Guarulhos - SP", -23.4628, -46.5333, municipalityName = "Guarulhos", ibgeCode = "3518800")
     )
 }

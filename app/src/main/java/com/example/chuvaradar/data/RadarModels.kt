@@ -1,12 +1,88 @@
 package com.example.chuvaradar.data
 
 import android.graphics.Bitmap
+import kotlin.math.PI
+import kotlin.math.cos
 
 /**
- * Representa um frame de imagem da animação de radar da USP (36km).
+ * Fontes de imagens de radar meteorológico suportadas na tela inicial.
+ * IAG-USP (36km) é o padrão na Grande São Paulo; RainViewer cobre todo o Estado de SP.
+ */
+enum class RadarSource(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val subtitle: String
+) {
+    IAG_USP(
+        id = "iag_usp",
+        label = "Radar IAG-USP (36km)",
+        shortLabel = "IAG-USP 36km",
+        subtitle = "Radar IAG-USP (Raio 36km)"
+    ),
+    RAINVIEWER(
+        id = "rainviewer",
+        label = "RainViewer (Estado de SP)",
+        shortLabel = "RainViewer",
+        subtitle = "Radar RainViewer (Estado de SP)"
+    )
+}
+
+/**
+ * Janela geográfica (bounding box WGS84) correspondente a um bitmap de radar renderizado.
+ */
+data class RadarGeoBounds(
+    val minLat: Double,
+    val maxLat: Double,
+    val minLon: Double,
+    val maxLon: Double
+) {
+    fun contains(lat: Double, lon: Double): Boolean {
+        return lat in minLat..maxLat && lon in minLon..maxLon
+    }
+
+    /**
+     * Estimativa da escala espacial (km por pixel) para um bitmap quadrado de dimensão [pixelSize].
+     */
+    fun kmPerPixel(pixelSize: Int = 1000): Double {
+        if (pixelSize <= 0) return 0.080
+        val midLatRad = Math.toRadians((minLat + maxLat) / 2.0)
+        val widthKm = (maxLon - minLon) * 111.32 * cos(midLatRad)
+        return (widthKm / pixelSize.toDouble()).coerceAtLeast(0.01)
+    }
+
+    companion object {
+        // Limites oficiais do radar IAG-USP de 36km (Chuva Online USP)
+        val USP_36KM = RadarGeoBounds(
+            minLat = -23.930042,
+            maxLat = -23.192604,
+            minLon = -47.134155,
+            maxLon = -46.337808
+        )
+
+        /**
+         * Cria uma janela quadrada em Web Mercator centrada em ([centerLat], [centerLon])
+         * com raio aproximado de [halfSpanKm] km (padrão ~55 km para cidades paulistas).
+         */
+        fun forCenter(centerLat: Double, centerLon: Double, halfSpanKm: Double = 55.0): RadarGeoBounds {
+            val latDelta = halfSpanKm / 111.32
+            val cosLat = cos(Math.toRadians(centerLat)).coerceAtLeast(0.2)
+            val lonDelta = halfSpanKm / (111.32 * cosLat)
+            return RadarGeoBounds(
+                minLat = (centerLat - latDelta).coerceIn(-85.0, 85.0),
+                maxLat = (centerLat + latDelta).coerceIn(-85.0, 85.0),
+                minLon = (centerLon - lonDelta).coerceIn(-180.0, 180.0),
+                maxLon = (centerLon + lonDelta).coerceIn(-180.0, 180.0)
+            )
+        }
+    }
+}
+
+/**
+ * Representa um frame de imagem da animação de radar (IAG-USP ou RainViewer).
  */
 data class RadarScanFrame(
-    val frameIndex: Int,          // 1..10 (1 é o mais antigo ~27min atrás, 10 é o mais recente)
+    val frameIndex: Int,          // 1..10 (1 é o mais antigo, último é o mais recente)
     val url: String,
     val timestampText: String,    // Ex: "17:30"
     val timestampMillis: Long,
@@ -48,11 +124,12 @@ data class NowcastEstimate(
     val isDataOutdated: Boolean = false,
     val dataAgeMinutes: Long = 0L,
     val dataAgeDescription: String = "",
-    val fullScanDateTimeText: String = ""
+    val fullScanDateTimeText: String = "",
+    val radarSource: RadarSource = RadarSource.IAG_USP
 )
 
 /**
- * Percentual da Grande São Paulo sob chuva.
+ * Percentual da região monitorada sob chuva.
  */
 data class CityRainCoverage(
     val totalRainPercent: Float,     // Ex: 28.5%
@@ -86,7 +163,7 @@ data class DistrictRainStatus(
 )
 
 /**
- * Endereço configurado pelo usuário.
+ * Endereço configurado pelo usuário, com suporte a município paulista e código IBGE.
  */
 data class UserSavedAddress(
     val id: String,
@@ -94,5 +171,7 @@ data class UserSavedAddress(
     val fullAddress: String,
     val latitude: Double,
     val longitude: Double,
-    val isSelected: Boolean = false
+    val isSelected: Boolean = false,
+    val municipalityName: String? = null,
+    val ibgeCode: String? = null
 )

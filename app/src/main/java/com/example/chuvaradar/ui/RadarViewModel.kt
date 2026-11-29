@@ -12,8 +12,13 @@ import com.example.chuvaradar.background.RadarNotificationHelper
 import com.example.chuvaradar.data.CantareiraRepository
 import com.example.chuvaradar.data.CantareiraUiState
 import com.example.chuvaradar.data.DistrictRainStatus
+import com.example.chuvaradar.data.InmetAlertRepository
+import com.example.chuvaradar.data.InmetAlertsUiState
+import com.example.chuvaradar.data.RadarMeteorologicoParser
 import com.example.chuvaradar.data.RadarRepository
+import com.example.chuvaradar.data.RadarSource
 import com.example.chuvaradar.data.RadarUiState
+import com.example.chuvaradar.data.SpMunicipality
 import com.example.chuvaradar.data.UserPreferencesDataStore
 import com.example.chuvaradar.data.UserSavedAddress
 import com.example.chuvaradar.data.WeatherForecastRepository
@@ -36,10 +41,13 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = RadarRepository.getInstance(application)
     private val cantareiraRepository = CantareiraRepository.getInstance(application)
     private val weatherForecastRepository = WeatherForecastRepository.getInstance(application)
+    private val inmetAlertRepository = InmetAlertRepository.getInstance(application)
 
     val uiState: StateFlow<RadarUiState> = repository.uiState
     val cantareiraState: StateFlow<CantareiraUiState> = cantareiraRepository.uiState
     val weatherForecastState: StateFlow<WeatherForecastUiState> = weatherForecastRepository.uiState
+    val inmetAlertsState: StateFlow<InmetAlertsUiState> = inmetAlertRepository.uiState
+    val spMunicipalities: StateFlow<List<SpMunicipality>> = inmetAlertRepository.spMunicipalities
 
     // Controles de animação do radar
     private val _isPlaying = MutableStateFlow(true)
@@ -93,8 +101,10 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
             Log.e("RadarViewModel", "Erro ao agendar alarme: ${e.message}")
         }
 
-        // Carrega dados iniciais do radar, previsão Open-Meteo e Sistema Cantareira (SABESP)
+        // Carrega dados iniciais do radar, alertas oficiais INMET (focados no endereço ativo),
+        // previsão Open-Meteo e Sistema Cantareira (SABESP)
         refreshRadar(showLoading = true)
+        refreshInmetAlerts(forceRefresh = false, showLoading = true)
         refreshWeatherForecast(showLoading = true)
         refreshCantareira(showLoading = true)
 
@@ -112,6 +122,41 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
                 getApplication(),
                 result.getOrNull(),
                 state.cityCoverage?.totalRainPercent
+            )
+        }
+    }
+
+    /**
+     * Alterna entre as duas fontes de radar na tela inicial:
+     * IAG-USP 36km (padrão na Grande SP) e RainViewer (Estado de SP).
+     */
+    fun switchRadarSource(source: RadarSource) {
+        viewModelScope.launch {
+            val result = repository.switchRadarSource(source)
+            val state = repository.uiState.value
+            val isLiveRaining = !state.isDataOutdated && state.nowcast?.isRainingNow == true
+            weatherForecastRepository.updateLiveRadarRainStatus(isLiveRaining)
+            ChuvaRadarWidgetProvider.updateAllWidgets(
+                getApplication(),
+                result.getOrNull(),
+                state.cityCoverage?.totalRainPercent
+            )
+        }
+    }
+
+    fun refreshInmetAlerts(
+        forceRefresh: Boolean = true,
+        showLoading: Boolean = false,
+        addressOverride: UserSavedAddress? = null
+    ) {
+        viewModelScope.launch {
+            val activeAddr = addressOverride
+                ?: uiState.value.activeAddress
+                ?: preferences.getActiveAddress()
+            inmetAlertRepository.refreshAlertsForAddress(
+                address = activeAddr,
+                forceRefresh = forceRefresh,
+                showLoadingIndicator = showLoading
             )
         }
     }
@@ -210,14 +255,31 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
         _selectedDistrict.value = district
     }
 
+    fun selectSpMunicipality(municipality: SpMunicipality) {
+        val addr = UserSavedAddress(
+            id = "ibge_${municipality.ibgeCode}",
+            label = municipality.name,
+            fullAddress = "${municipality.name} - ${municipality.uf}",
+            latitude = municipality.latitude,
+            longitude = municipality.longitude,
+            isSelected = true,
+            municipalityName = municipality.name,
+            ibgeCode = municipality.ibgeCode
+        )
+        selectPresetAddress(addr)
+    }
+
     fun selectPresetAddress(address: UserSavedAddress) {
         viewModelScope.launch {
-            repository.updateActiveAddress(address)
+            val enriched = enrichWithSpMunicipality(address)
+            inmetAlertRepository.updateActiveAddress(enriched)
+            repository.updateActiveAddress(enriched)
             val radarState = uiState.value
             weatherForecastRepository.updateLiveRadarRainStatus(
                 !radarState.isDataOutdated && radarState.nowcast?.isRainingNow == true
             )
-            refreshWeatherForecast(addressOverride = address)
+            refreshWeatherForecast(addressOverride = enriched)
+            refreshInmetAlerts(forceRefresh = false, addressOverride = enriched)
             ChuvaRadarWidgetProvider.updateAllWidgets(
                 getApplication(),
                 radarState.nowcast,
@@ -228,13 +290,15 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLocationFromCoordinates(lat: Double, lon: Double, fallbackLabel: String) {
         viewModelScope.launch {
-            val resolvedAddress = resolveAddressFromGeo(lat, lon, fallbackLabel)
+            val resolvedAddress = enrichWithSpMunicipality(resolveAddressFromGeo(lat, lon, fallbackLabel))
+            inmetAlertRepository.updateActiveAddress(resolvedAddress)
             repository.updateActiveAddress(resolvedAddress)
             val radarState = uiState.value
             weatherForecastRepository.updateLiveRadarRainStatus(
                 !radarState.isDataOutdated && radarState.nowcast?.isRainingNow == true
             )
             refreshWeatherForecast(addressOverride = resolvedAddress)
+            refreshInmetAlerts(forceRefresh = false, addressOverride = resolvedAddress)
             ChuvaRadarWidgetProvider.updateAllWidgets(
                 getApplication(),
                 radarState.nowcast,
@@ -246,41 +310,87 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
     fun searchAddress(query: String, onResult: (Boolean, String) -> Unit) {
         viewModelScope.launch {
             try {
+                // 1. Verifica correspondência exata com município paulista no catálogo IBGE
+                val exactCity = spMunicipalities.value.firstOrNull {
+                    RadarMeteorologicoParser.normalizeText(it.name) == RadarMeteorologicoParser.normalizeText(query)
+                }
+                if (exactCity != null) {
+                    selectSpMunicipality(exactCity)
+                    onResult(true, "Cidade localizada: ${exactCity.name} - SP")
+                    return@launch
+                }
+
+                // 2. Busca endereço completo em todo o Estado de São Paulo via Geocoder
                 val geocoder = Geocoder(getApplication(), Locale("pt", "BR"))
+                val searchTerm = if (query.contains("sp", ignoreCase = true) || query.contains("são paulo", ignoreCase = true)) {
+                    "$query, Brasil"
+                } else {
+                    "$query, SP, Brasil"
+                }
                 val results: List<Address>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     var list: List<Address>? = null
-                    geocoder.getFromLocationName("$query, São Paulo, SP, Brasil", 3) {
+                    geocoder.getFromLocationName(searchTerm, 3) {
                         list = it
                     }
                     delay(800)
                     list
                 } else {
                     @Suppress("DEPRECATION")
-                    geocoder.getFromLocationName("$query, São Paulo, SP, Brasil", 3)
+                    geocoder.getFromLocationName(searchTerm, 3)
                 }
 
                 val found = results?.firstOrNull()
                 if (found != null && found.hasLatitude() && found.hasLongitude()) {
-                    val label = found.thoroughfare ?: found.subLocality ?: query
-                    val full = found.getAddressLine(0) ?: "$query, São Paulo - SP"
-                    val saved = UserSavedAddress(
-                        id = "custom_${System.currentTimeMillis()}",
-                        label = label,
-                        fullAddress = full,
-                        latitude = found.latitude,
-                        longitude = found.longitude,
-                        isSelected = true
+                    val label = found.thoroughfare ?: found.subLocality ?: found.subAdminArea ?: found.locality ?: query
+                    val full = found.getAddressLine(0) ?: "$query, SP"
+                    val detectedCityName = found.subAdminArea ?: found.locality
+                    val saved = enrichWithSpMunicipality(
+                        UserSavedAddress(
+                            id = "custom_${System.currentTimeMillis()}",
+                            label = label,
+                            fullAddress = full,
+                            latitude = found.latitude,
+                            longitude = found.longitude,
+                            isSelected = true,
+                            municipalityName = detectedCityName
+                        )
                     )
                     selectPresetAddress(saved)
                     onResult(true, "Endereço localizado com sucesso!")
                 } else {
-                    onResult(false, "Não foi possível encontrar o endereço na Grande SP.")
+                    // Fallback: melhor correspondência parcial no catálogo de cidades paulistas
+                    val partialCity = RadarMeteorologicoParser.searchMunicipalities(query, spMunicipalities.value, limit = 1)
+                        .firstOrNull()
+                    if (partialCity != null) {
+                        selectSpMunicipality(partialCity)
+                        onResult(true, "Cidade localizada: ${partialCity.name} - SP")
+                    } else {
+                        onResult(false, "Não foi possível encontrar o endereço ou cidade em SP.")
+                    }
                 }
             } catch (e: Exception) {
                 Log.e("RadarViewModel", "Erro no Geocoder: ${e.message}")
-                onResult(false, "Erro ao buscar endereço: verifique a conexão.")
+                val fallbackCity = RadarMeteorologicoParser.searchMunicipalities(query, spMunicipalities.value, limit = 1)
+                    .firstOrNull()
+                if (fallbackCity != null) {
+                    selectSpMunicipality(fallbackCity)
+                    onResult(true, "Cidade localizada: ${fallbackCity.name} - SP")
+                } else {
+                    onResult(false, "Erro ao buscar endereço: verifique a conexão.")
+                }
             }
         }
+    }
+
+    private fun enrichWithSpMunicipality(address: UserSavedAddress): UserSavedAddress {
+        val resolved = RadarMeteorologicoParser.resolveMunicipalityForAddress(
+            address = address,
+            catalog = spMunicipalities.value
+        ) ?: return address
+        return address.copy(
+            municipalityName = address.municipalityName?.takeIf { it.isNotBlank() } ?: resolved.name,
+            ibgeCode = address.ibgeCode?.takeIf { it.isNotBlank() } ?: resolved.ibgeCode
+        )
     }
 
     private fun resolveAddressFromGeo(lat: Double, lon: Double, fallbackLabel: String): UserSavedAddress {
@@ -290,9 +400,18 @@ class RadarViewModel(application: Application) : AndroidViewModel(application) {
             val list = geocoder.getFromLocation(lat, lon, 1)
             val item = list?.firstOrNull()
             if (item != null) {
-                val label = item.subLocality ?: item.thoroughfare ?: fallbackLabel
+                val label = item.subLocality ?: item.thoroughfare ?: item.subAdminArea ?: item.locality ?: fallbackLabel
                 val full = item.getAddressLine(0) ?: String.format(Locale.US, "Lat: %.4f, Lon: %.4f", lat, lon)
-                UserSavedAddress("geo_${System.currentTimeMillis()}", label, full, lat, lon, isSelected = true)
+                val cityName = item.subAdminArea ?: item.locality
+                UserSavedAddress(
+                    id = "geo_${System.currentTimeMillis()}",
+                    label = label,
+                    fullAddress = full,
+                    latitude = lat,
+                    longitude = lon,
+                    isSelected = true,
+                    municipalityName = cityName
+                )
             } else {
                 UserSavedAddress("geo_${System.currentTimeMillis()}", fallbackLabel, String.format(Locale.US, "Lat: %.4f, Lon: %.4f", lat, lon), lat, lon, isSelected = true)
             }

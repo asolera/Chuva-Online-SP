@@ -1,17 +1,21 @@
 package com.example.chuvaradar.ui.components
 
+import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,27 +25,31 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -70,11 +78,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.chuvaradar.data.OpenStreetMapProvider
+import com.example.chuvaradar.data.RadarGeoBounds
 import com.example.chuvaradar.data.RadarScanFrame
+import com.example.chuvaradar.data.RadarSource
 import com.example.chuvaradar.data.RainIntensity
 import com.example.chuvaradar.data.UserSavedAddress
 import com.example.chuvaradar.engine.RadarAnalysisEngine
@@ -84,10 +96,18 @@ fun RadarViewer(
     frames: List<RadarScanFrame>,
     activeFrameIndex: Int,
     isPlaying: Boolean,
+    radarSource: RadarSource,
+    isSwitchingSource: Boolean,
+    isOutsideUspCoverage: Boolean,
+    sourceNoticeMessage: String?,
+    radarBounds: RadarGeoBounds,
+    customStandardBasemap: Bitmap?,
+    customDarkBasemap: Bitmap?,
     userAddress: UserSavedAddress?,
     showUserPin: Boolean,
     showRangeRings: Boolean,
     showDistrictLabels: Boolean,
+    onSelectRadarSource: (RadarSource) -> Unit,
     onPlayPauseToggle: () -> Unit,
     onStepBackward: () -> Unit,
     onStepForward: () -> Unit,
@@ -98,14 +118,21 @@ fun RadarViewer(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var osmStyle by remember { mutableIntStateOf(1) } // 1: OSM Padrão (Sem marcas d'água), 0: OSM Dark limpo
+    var osmStyle by remember { mutableIntStateOf(1) } // 1: OSM Padrão, 0: OSM Dark
 
     var zoomScale by remember { mutableFloatStateOf(1.0f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
 
-    val osmBasemap = remember(osmStyle) {
+    val bundledOsmBasemap = remember(osmStyle) {
         if (osmStyle == 0) OpenStreetMapProvider.getDarkBasemap(context)
         else OpenStreetMapProvider.getStandardBasemap(context)
+    }
+
+    val effectiveBasemap = if (isOutsideUspCoverage) {
+        if (osmStyle == 0) customDarkBasemap ?: customStandardBasemap
+        else customStandardBasemap ?: customDarkBasemap
+    } else {
+        bundledOsmBasemap
     }
 
     val activeFrame = frames.getOrNull(activeFrameIndex)
@@ -145,6 +172,46 @@ fun RadarViewer(
                 .fillMaxWidth()
                 .padding(14.dp)
         ) {
+            // Seletor segmentado de Fonte do Radar: IAG-USP 36km (Padrão) <-> RainViewer (SP)
+            RadarSourceToggle(
+                selectedSource = radarSource,
+                isSwitching = isSwitchingSource,
+                isOutsideUspCoverage = isOutsideUspCoverage,
+                onSelectSource = onSelectRadarSource
+            )
+
+            AnimatedVisibility(visible = !sourceNoticeMessage.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFF0F1E36),
+                    border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Info,
+                            contentDescription = null,
+                            tint = Color(0xFF38BDF8),
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = sourceNoticeMessage.orEmpty(),
+                            fontSize = 11.sp,
+                            color = Color(0xFFBAE6FD),
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
             // Header: Live animation badge + frame counter
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -180,10 +247,10 @@ fun RadarViewer(
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = if (isFrameOutdated) Color(0xFF451A03).copy(alpha = 0.85f) else Color(0xFF1E293B),
-                    border = if (isFrameOutdated) androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.6f)) else null
+                    border = if (isFrameOutdated) BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.6f)) else null
                 ) {
                     Text(
-                        text = "Frame ${activeFrameIndex + 1}/$totalFrames • ${activeFrame?.timestampText ?: "--:--"}${if (isFrameOutdated) " ⚠️" else ""}",
+                        text = "Frame ${if (totalFrames > 0) activeFrameIndex + 1 else 0}/$totalFrames • ${activeFrame?.timestampText ?: "--:--"}${if (isFrameOutdated) " ⚠️" else ""}",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = if (isFrameOutdated) Color(0xFFFDE68A) else Color(0xFF38BDF8),
@@ -227,41 +294,29 @@ fun RadarViewer(
                             translationY = panOffset.y
                         }
                 ) {
-                    // 1. CAMADA BASE: Mapa OpenStreetMap Real (Sem marca d'água)
-                    if (osmBasemap != null) {
+                    // 1. CAMADA BASE: Mapa OpenStreetMap (embutido para Grande SP ou dinâmico para demais cidades paulistas)
+                    if (effectiveBasemap != null) {
                         Image(
-                            bitmap = osmBasemap.asImageBitmap(),
-                            contentDescription = "Mapa OpenStreetMap de São Paulo",
+                            bitmap = effectiveBasemap.asImageBitmap(),
+                            contentDescription = "Mapa OpenStreetMap da região monitorada",
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.FillBounds
                         )
                     }
 
-                    // 2. CAMADA DO RADAR: Ecos de Chuva IAG-USP (com fundo transparente)
+                    // 2. CAMADA DO RADAR: Ecos de Chuva (IAG-USP ou RainViewer)
                     if (activeFrame?.bitmap != null) {
                         Image(
                             bitmap = activeFrame.bitmap.asImageBitmap(),
-                            contentDescription = "Ecos de chuva do radar IAG-USP",
-                            alpha = 0.92f,
+                            contentDescription = if (radarSource == RadarSource.IAG_USP) {
+                                "Ecos de chuva do radar IAG-USP"
+                            } else {
+                                "Ecos de chuva do radar RainViewer"
+                            },
+                            alpha = if (radarSource == RadarSource.RAINVIEWER) 0.82f else 0.92f,
+                            contentScale = ContentScale.FillBounds,
                             modifier = Modifier.fillMaxSize()
                         )
-                    } else {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = Color.Black.copy(alpha = 0.7f)
-                            ) {
-                                Text(
-                                    text = "Sincronizando fotos do radar IAG-USP...",
-                                    color = Color(0xFF38BDF8),
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
                     }
 
                     // 3. CAMADA DE SOBREPOSIÇÃO: Anéis de alcance e pino do usuário
@@ -271,14 +326,29 @@ fun RadarViewer(
                         val scaleX = w / 1000f
                         val scaleY = h / 1000f
                         val density = this.density
+                        val kmPerPx = radarBounds.kmPerPixel(1000).toFloat()
 
-                        val radarCenter = Offset(505f * scaleX, 495f * scaleY)
+                        val ringCenterPx = if (isOutsideUspCoverage && userAddress != null) {
+                            RadarAnalysisEngine.geoToPixel(
+                                lat = userAddress.latitude,
+                                lon = userAddress.longitude,
+                                bounds = radarBounds,
+                                pixelSize = 1000
+                            ) ?: Pair(500, 500)
+                        } else {
+                            Pair(505, 495)
+                        }
+                        val radarCenter = Offset(ringCenterPx.first * scaleX, ringCenterPx.second * scaleY)
 
-                        // Anéis de alcance (10 km, 20 km, 30 km, 36 km)
+                        // Anéis de alcance (10, 20, 30, 36 km na Grande SP ou 15, 30, 50 km fora)
                         if (showRangeRings) {
-                            val ringDistancesKm = listOf(10f, 20f, 30f, 36f)
+                            val ringDistancesKm = if (isOutsideUspCoverage) {
+                                listOf(15f, 30f, 50f)
+                            } else {
+                                listOf(10f, 20f, 30f, 36f)
+                            }
                             ringDistancesKm.forEach { dKm ->
-                                val rPx = (dKm / RadarAnalysisEngine.KM_PER_PIXEL.toFloat()) * scaleX
+                                val rPx = (dKm / kmPerPx) * scaleX
                                 drawCircle(
                                     color = Color(0x6638BDF8),
                                     radius = rPx,
@@ -290,19 +360,21 @@ fun RadarViewer(
 
                         // Pino do Usuário com efeito pulsante
                         if (showUserPin && userAddress != null) {
-                            val userPx = RadarAnalysisEngine.geoToPixel(userAddress.latitude, userAddress.longitude)
+                            val userPx = RadarAnalysisEngine.geoToPixel(
+                                lat = userAddress.latitude,
+                                lon = userAddress.longitude,
+                                bounds = radarBounds,
+                                pixelSize = 1000
+                            )
                             if (userPx != null) {
                                 val userOffset = Offset(userPx.first * scaleX, userPx.second * scaleY)
 
-                                // Onda de radar pulsante
                                 drawCircle(
                                     color = Color(0xFF38BDF8).copy(alpha = pulseAlpha),
                                     radius = pulseRadius * scaleX,
                                     center = userOffset,
                                     style = Stroke(width = 2.5f * density)
                                 )
-
-                                // Ponto central
                                 drawCircle(
                                     color = Color(0xFF0284C7),
                                     radius = 7f,
@@ -313,8 +385,6 @@ fun RadarViewer(
                                     radius = 4f,
                                     center = userOffset
                                 )
-
-                                // Mira em cruz
                                 drawLine(
                                     color = Color(0xFF38BDF8),
                                     start = Offset(userOffset.x - 14f, userOffset.y),
@@ -332,12 +402,50 @@ fun RadarViewer(
                     }
                 }
 
+                // Indicador de carregamento ao sincronizar ou alternar fonte
+                if (activeFrame?.bitmap == null || isSwitchingSource) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.35f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xEE070F1E),
+                            border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.5f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color(0xFF38BDF8)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (radarSource == RadarSource.RAINVIEWER) {
+                                        "Carregando imagens RainViewer..."
+                                    } else {
+                                        "Sincronizando radar IAG-USP..."
+                                    },
+                                    color = Color(0xFF38BDF8),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Selo Flutuante de dados desatualizados no canto do mapa
-                if (isFrameOutdated && activeFrame != null) {
+                if (isFrameOutdated && activeFrame != null && !isSwitchingSource) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = Color(0xEE451A03),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF59E0B)),
+                        border = BorderStroke(1.dp, Color(0xFFF59E0B)),
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(8.dp)
@@ -373,7 +481,7 @@ fun RadarViewer(
                     Surface(
                         shape = CircleShape,
                         color = Color.Black.copy(alpha = 0.75f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF38BDF8)),
+                        border = BorderStroke(1.dp, Color(0xFF38BDF8)),
                         modifier = Modifier
                             .size(36.dp)
                             .clickable {
@@ -388,7 +496,7 @@ fun RadarViewer(
                     Surface(
                         shape = CircleShape,
                         color = Color.Black.copy(alpha = 0.75f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF38BDF8)),
+                        border = BorderStroke(1.dp, Color(0xFF38BDF8)),
                         modifier = Modifier
                             .size(36.dp)
                             .clickable {
@@ -420,7 +528,7 @@ fun RadarViewer(
                     }
                 }
 
-                // Selo OpenStreetMap + Legenda de Precipitação no rodapé
+                // Selo OpenStreetMap + Legenda adaptativa da fonte ativa no rodapé
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -431,12 +539,13 @@ fun RadarViewer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    val sourceCredit = if (radarSource == RadarSource.RAINVIEWER) "RainViewer" else "OSM"
                     Text(
-                        text = if (zoomScale > 1f) "${(zoomScale * 100).toInt()}% • OSM" else "© OpenStreetMap",
+                        text = if (zoomScale > 1f) "${(zoomScale * 100).toInt()}% • $sourceCredit" else "© $sourceCredit",
                         fontSize = 8.5.sp,
                         color = Color(0xFF94A3B8)
                     )
-                    RadarScaleBar()
+                    RadarScaleBar(radarSource = radarSource)
                 }
             }
 
@@ -456,7 +565,9 @@ fun RadarViewer(
                         activeTrackColor = Color(0xFF0284C7),
                         inactiveTrackColor = Color(0xFF1E293B)
                     ),
-                    modifier = Modifier.fillMaxWidth().testTag("radar_timeline_slider")
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("radar_timeline_slider")
                 )
             }
 
@@ -538,7 +649,7 @@ fun RadarViewer(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Barra de Reprodução Dedicada (Centralizada Abaixo, Ampla e Confortável)
+            // Barra de Reprodução Dedicada
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -596,18 +707,128 @@ fun RadarViewer(
     }
 }
 
+/**
+ * Controle segmentado (Toggle Switch em pílula) para alternar entre
+ * o radar IAG-USP 36km (padrão) e o radar RainViewer (RadarMeteorológico).
+ */
 @Composable
-private fun RadarScaleBar() {
+private fun RadarSourceToggle(
+    selectedSource: RadarSource,
+    isSwitching: Boolean,
+    isOutsideUspCoverage: Boolean,
+    onSelectSource: (RadarSource) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFF0F1E36),
+        border = BorderStroke(1.dp, Color(0xFF1E3A63)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("radar_source_toggle")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            RadarSourceSegmentButton(
+                label = stringResource(R.string.radar_source_usp),
+                icon = Icons.Default.Radar,
+                selected = selectedSource == RadarSource.IAG_USP,
+                muted = isOutsideUspCoverage,
+                enabled = !isSwitching,
+                onClick = { onSelectSource(RadarSource.IAG_USP) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("toggle_source_iag_usp")
+            )
+            RadarSourceSegmentButton(
+                label = stringResource(R.string.radar_source_rainviewer),
+                icon = Icons.Default.Public,
+                selected = selectedSource == RadarSource.RAINVIEWER,
+                muted = false,
+                enabled = !isSwitching,
+                onClick = { onSelectSource(RadarSource.RAINVIEWER) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("toggle_source_rainviewer")
+            )
+        }
+    }
+}
+
+@Composable
+private fun RadarSourceSegmentButton(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    muted: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bgColor = when {
+        selected -> Color(0xFF0284C7)
+        else -> Color.Transparent
+    }
+    val contentColor = when {
+        selected -> Color.White
+        muted -> Color(0xFF475569)
+        else -> Color(0xFF94A3B8)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = bgColor,
+        modifier = modifier
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = contentColor
+            )
+        }
+    }
+}
+
+@Composable
+private fun RadarScaleBar(radarSource: RadarSource) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Text("Precipitação:", fontSize = 8.5.sp, color = Color(0xFF94A3B8))
-        ScaleItem(color = RainIntensity.VERY_LIGHT.color, label = "<2")
-        ScaleItem(color = RainIntensity.LIGHT.color, label = "5")
-        ScaleItem(color = RainIntensity.MODERATE.color, label = "15")
-        ScaleItem(color = RainIntensity.HEAVY.color, label = "40")
-        ScaleItem(color = RainIntensity.INTENSE.color, label = ">40")
+        Text("Chuva:", fontSize = 8.5.sp, color = Color(0xFF94A3B8))
+        if (radarSource == RadarSource.RAINVIEWER) {
+            // Paleta Universal Blue (RainViewer Scheme 2)
+            ScaleItem(color = Color(0xFF6CD1EB), label = "Fraca")
+            ScaleItem(color = Color(0xFF0077AA), label = "Leve")
+            ScaleItem(color = Color(0xFFFFD400), label = "Mod.")
+            ScaleItem(color = Color(0xFFFF5500), label = "Forte")
+            ScaleItem(color = Color(0xFFD9009F), label = "Extr.")
+        } else {
+            ScaleItem(color = RainIntensity.VERY_LIGHT.color, label = "<2")
+            ScaleItem(color = RainIntensity.LIGHT.color, label = "5")
+            ScaleItem(color = RainIntensity.MODERATE.color, label = "15")
+            ScaleItem(color = RainIntensity.HEAVY.color, label = "40")
+            ScaleItem(color = RainIntensity.INTENSE.color, label = ">40")
+        }
     }
 }
 

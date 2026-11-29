@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.LocationCity
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Search
@@ -61,6 +62,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.chuvaradar.data.DistrictData
+import com.example.chuvaradar.data.RadarMeteorologicoParser
+import com.example.chuvaradar.data.SpMunicipality
 import com.example.chuvaradar.data.UserSavedAddress
 import com.google.android.gms.location.LocationServices
 
@@ -69,9 +72,11 @@ import com.google.android.gms.location.LocationServices
 fun AddressSelectorSheet(
     activeAddress: UserSavedAddress?,
     recentAddresses: List<UserSavedAddress>,
+    spMunicipalities: List<SpMunicipality>,
     sheetState: SheetState,
     onDismiss: () -> Unit,
     onSelectAddress: (UserSavedAddress) -> Unit,
+    onSelectMunicipality: (SpMunicipality) -> Unit,
     onSearchAddress: (String, (Boolean, String) -> Unit) -> Unit,
     onUseGpsLocation: (Double, Double, String) -> Unit
 ) {
@@ -131,7 +136,7 @@ fun AddressSelectorSheet(
             }
 
             Text(
-                text = "O nowcasting e o widget estimarão a chuva em relação ao local selecionado.",
+                text = "O radar, o nowcasting e os alertas oficiais do INMET serão focados no local ou cidade paulista escolhida.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Color(0xFF94A3B8)
             )
@@ -145,7 +150,7 @@ fun AddressSelectorSheet(
                     searchQuery = it
                     searchFeedbackMessage = null
                 },
-                placeholder = { Text("Buscar endereço ou bairro em SP...", color = Color(0xFF64748B)) },
+                placeholder = { Text("Buscar rua, bairro ou cidade de SP...", color = Color(0xFF64748B)) },
                 leadingIcon = {
                     Icon(Icons.Default.Search, contentDescription = null, tint = Color(0xFF38BDF8))
                 },
@@ -241,8 +246,92 @@ fun AddressSelectorSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // List of Addresses: Recents (newest to oldest) + Presets
+            val matchedCities = remember(searchQuery, spMunicipalities) {
+                RadarMeteorologicoParser.searchMunicipalities(searchQuery, spMunicipalities, limit = 6)
+            }
+
+            // List of Addresses: Matching SP Cities (IBGE) + Recents + Presets
             LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                // SEÇÃO 0: Sugestões instantâneas de Municípios de SP (API RadarMeteorológico / IBGE)
+                if (matchedCities.isNotEmpty()) {
+                    item {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.LocationCity, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Municípios de São Paulo (IBGE):",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF38BDF8)
+                            )
+                        }
+                    }
+
+                    items(matchedCities, key = { it.ibgeCode }) { city ->
+                        val isSelected = activeAddress?.ibgeCode == city.ibgeCode &&
+                            activeAddress.label.equals(city.name, ignoreCase = true)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) Color(0xFF0284C7).copy(alpha = 0.25f) else Color(0xFF070F1E),
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                if (isSelected) Color(0xFF38BDF8) else Color(0xFF1E3A63)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 3.dp)
+                                .clickable {
+                                    keyboardController?.hide()
+                                    onSelectMunicipality(city)
+                                    onDismiss()
+                                }
+                                .testTag("sp_city_suggestion_${city.ibgeCode}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.LocationCity,
+                                    contentDescription = null,
+                                    tint = Color(0xFF38BDF8),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${city.name} - ${city.uf}",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = "IBGE ${city.ibgeCode} • Alertas INMET + Radar RainViewer",
+                                        fontSize = 10.5.sp,
+                                        color = Color(0xFF94A3B8),
+                                        maxLines = 1
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "Selecionado",
+                                        tint = Color(0xFF38BDF8),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Spacer(modifier = Modifier.height(14.dp))
+                    }
+                }
+
                 // SEÇÃO 1: Últimos endereços acessados (ordenados do mais recente para o mais antigo)
                 if (recentAddresses.isNotEmpty()) {
                     item {

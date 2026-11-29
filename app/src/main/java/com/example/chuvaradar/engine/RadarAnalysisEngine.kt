@@ -7,7 +7,9 @@ import com.example.chuvaradar.data.DistrictData
 import com.example.chuvaradar.data.DistrictDefinition
 import com.example.chuvaradar.data.DistrictRainStatus
 import com.example.chuvaradar.data.NowcastEstimate
+import com.example.chuvaradar.data.RadarGeoBounds
 import com.example.chuvaradar.data.RadarScanFrame
+import com.example.chuvaradar.data.RadarSource
 import com.example.chuvaradar.data.RainIntensity
 import com.example.chuvaradar.data.TimelineProjection
 import java.text.SimpleDateFormat
@@ -63,23 +65,42 @@ object RadarAnalysisEngine {
     }
 
     /**
-     * Converte latitude e longitude em coordenadas de pixel (0..999, 0..999) do radar.
+     * Converte latitude e longitude em coordenadas de pixel (0..pixelSize-1) do radar,
+     * utilizando projeção Web Mercator (EPSG:3857) para qualquer janela [bounds].
      */
-    fun geoToPixel(lat: Double, lon: Double): Pair<Int, Int>? {
+    fun geoToPixel(
+        lat: Double,
+        lon: Double,
+        bounds: RadarGeoBounds = RadarGeoBounds.USP_36KM,
+        pixelSize: Int = RADAR_PIXEL_SIZE
+    ): Pair<Int, Int>? {
+        val bMinX = lonToWebMercatorX(bounds.minLon)
+        val bMaxX = lonToWebMercatorX(bounds.maxLon)
+        val bMinY = latToWebMercatorY(bounds.minLat)
+        val bMaxY = latToWebMercatorY(bounds.maxLat)
         val xM = lonToWebMercatorX(lon)
         val yM = latToWebMercatorY(lat)
-        if (xM < minX || xM > maxX || yM < minY || yM > maxY) return null
-        val px = ((xM - minX) / (maxX - minX) * RADAR_PIXEL_SIZE).toInt().coerceIn(0, RADAR_PIXEL_SIZE - 1)
-        val py = ((maxY - yM) / (maxY - minY) * RADAR_PIXEL_SIZE).toInt().coerceIn(0, RADAR_PIXEL_SIZE - 1)
+        if (xM < bMinX || xM > bMaxX || yM < bMinY || yM > bMaxY) return null
+        val px = ((xM - bMinX) / (bMaxX - bMinX) * pixelSize).toInt().coerceIn(0, pixelSize - 1)
+        val py = ((bMaxY - yM) / (bMaxY - bMinY) * pixelSize).toInt().coerceIn(0, pixelSize - 1)
         return Pair(px, py)
     }
 
     /**
      * Converte pixel do radar de volta em latitude e longitude WGS84.
      */
-    fun pixelToGeo(px: Int, py: Int): Pair<Double, Double> {
-        val xM = minX + (px.toDouble() / RADAR_PIXEL_SIZE) * (maxX - minX)
-        val yM = maxY - (py.toDouble() / RADAR_PIXEL_SIZE) * (maxY - minY)
+    fun pixelToGeo(
+        px: Int,
+        py: Int,
+        bounds: RadarGeoBounds = RadarGeoBounds.USP_36KM,
+        pixelSize: Int = RADAR_PIXEL_SIZE
+    ): Pair<Double, Double> {
+        val bMinX = lonToWebMercatorX(bounds.minLon)
+        val bMaxX = lonToWebMercatorX(bounds.maxLon)
+        val bMinY = latToWebMercatorY(bounds.minLat)
+        val bMaxY = latToWebMercatorY(bounds.maxLat)
+        val xM = bMinX + (px.toDouble() / pixelSize) * (bMaxX - bMinX)
+        val yM = bMaxY - (py.toDouble() / pixelSize) * (bMaxY - bMinY)
         return Pair(webMercatorYToLat(yM), webMercatorXToLon(xM))
     }
 
@@ -129,6 +150,65 @@ object RadarAnalysisEngine {
         }
 
         return RainIntensity.NONE
+    }
+
+    /**
+     * Classifica pixels da paleta Universal Blue (Color Scheme 2) do RainViewer API:
+     * - Transparente / cinza-bege (< 15 dBZ): sem chuva significativa
+     * - Ciano / Azul-claro (#88DDEE .. #00A3E0, 15..22 dBZ): garoa / muito fraca
+     * - Azul médio / escuro (#009AD5 .. #005588, 22..32 dBZ): chuva fraca
+     * - Amarelo / Âmbar (#FFEE00 .. #FFAA00, 32..42 dBZ): chuva moderada
+     * - Laranja / Vermelho (#FF5500 .. #CC0000, 42..52 dBZ): chuva forte
+     * - Vermelho escuro / Magenta / Roxo (> 52 dBZ): chuva torrencial / granizo
+     */
+    fun classifyRainViewerColor(colorInt: Int): RainIntensity {
+        val alpha = Color.alpha(colorInt)
+        if (alpha < 80) return RainIntensity.NONE
+
+        val r = Color.red(colorInt)
+        val g = Color.green(colorInt)
+        val b = Color.blue(colorInt)
+
+        // Filtra névoa/clear-air bege-acinzentada de baixa refletividade (< 15 dBZ)
+        val maxChannel = max(max(r, g), b)
+        val minChannel = min(min(r, g), b)
+        if (maxChannel - minChannel < 22 && alpha < 220) {
+            return RainIntensity.NONE
+        }
+
+        // 1. Torrencial / Granizo (Magenta/Roxo ou núcleo branco/rosa intenso)
+        if ((r > 180 && b > 125 && g < 150) || (r > 135 && g < 35 && b < 45 && alpha >= 230)) {
+            return RainIntensity.INTENSE
+        }
+
+        // 2. Chuva Forte (Laranja forte / Vermelho)
+        if (r > 185 && g < 130 && b < 75) {
+            return RainIntensity.HEAVY
+        }
+
+        // 3. Chuva Moderada (Amarelo / Âmbar)
+        if (r > 185 && g >= 130 && b < 115) {
+            return RainIntensity.MODERATE
+        }
+
+        // 4. Chuva Fraca (Azul médio a azul profundo: #009AD5 .. #005588)
+        if (b >= 115 && r < 45 && g < 165) {
+            return RainIntensity.LIGHT
+        }
+
+        // 5. Garoa / Muito Fraca (Azul claro / Ciano: #88DDEE .. #00A3E0)
+        if (b >= 150 && g >= 145 && r < 165) {
+            return RainIntensity.VERY_LIGHT
+        }
+
+        return RainIntensity.NONE
+    }
+
+    fun classifyColorForSource(colorInt: Int, source: RadarSource): RainIntensity {
+        return when (source) {
+            RadarSource.IAG_USP -> classifyColor(colorInt)
+            RadarSource.RAINVIEWER -> classifyRainViewerColor(colorInt)
+        }
     }
 
     /**
@@ -339,7 +419,12 @@ object RadarAnalysisEngine {
     /**
      * Amostra os pixels em torno de um ponto central e calcula estatísticas de chuva.
      */
-    fun sampleArea(bitmap: Bitmap, centerPx: Pair<Int, Int>, radiusPx: Int): AreaSample {
+    fun sampleArea(
+        bitmap: Bitmap,
+        centerPx: Pair<Int, Int>,
+        radiusPx: Int,
+        source: RadarSource = RadarSource.IAG_USP
+    ): AreaSample {
         val cx = centerPx.first
         val cy = centerPx.second
         val counts = IntArray(RainIntensity.entries.size)
@@ -357,7 +442,7 @@ object RadarAnalysisEngine {
                 val dx = x - cx
                 if (dx * dx + dy * dy <= r2) {
                     val pixel = bitmap.getPixel(x, y)
-                    val intensity = classifyColor(pixel)
+                    val intensity = classifyColorForSource(pixel, source)
                     counts[intensity.ordinal]++
                     total++
                 }
@@ -427,7 +512,11 @@ object RadarAnalysisEngine {
     /**
      * Estima o vetor de movimento das massas de chuva comparando frames recentes.
      */
-    fun estimateMotionVector(frames: List<RadarScanFrame>): MotionVector {
+    fun estimateMotionVector(
+        frames: List<RadarScanFrame>,
+        source: RadarSource = RadarSource.IAG_USP,
+        bounds: RadarGeoBounds = RadarGeoBounds.USP_36KM
+    ): MotionVector {
         val validFrames = frames.filter { it.bitmap != null }
         if (validFrames.size < 2) {
             // Vetor padrão em SP: ventos predominantes de Noroeste/Oeste para Sudeste/Leste (~25 km/h)
@@ -442,12 +531,13 @@ object RadarAnalysisEngine {
 
         // Usamos os últimos frames para calcular o deslocamento do centro de massa
         val fRecent = validFrames.last()
-        val fOlder = validFrames[max(0, validFrames.size - 3)] // ~6-9 min atrás
+        val fOlder = validFrames[max(0, validFrames.size - 3)] // ~6-20 min atrás
 
-        val cRecent = computeRainCentroid(fRecent.bitmap!!)
-        val cOlder = computeRainCentroid(fOlder.bitmap!!)
+        val cRecent = computeRainCentroid(fRecent.bitmap!!, source)
+        val cOlder = computeRainCentroid(fOlder.bitmap!!, source)
 
         val timeDiffMinutes = max(1.0, (fRecent.timestampMillis - fOlder.timestampMillis) / 60000.0)
+        val kmPerPx = bounds.kmPerPixel(fRecent.bitmap.width)
 
         if (cRecent != null && cOlder != null) {
             val dx = cRecent.first - cOlder.first
@@ -455,7 +545,7 @@ object RadarAnalysisEngine {
             val distPx = sqrt(dx * dx + dy * dy)
 
             // Limite de sanidade física (nuvens não andam a 250 km/h)
-            val speedKmH = (distPx * KM_PER_PIXEL / (timeDiffMinutes / 60.0)).coerceIn(5.0, 95.0)
+            val speedKmH = (distPx * kmPerPx / (timeDiffMinutes / 60.0)).coerceIn(5.0, 95.0)
             val vx = (dx / timeDiffMinutes).coerceIn(-15.0, 15.0)
             val vy = (dy / timeDiffMinutes).coerceIn(-15.0, 15.0)
 
@@ -482,7 +572,10 @@ object RadarAnalysisEngine {
         )
     }
 
-    private fun computeRainCentroid(bitmap: Bitmap): Pair<Double, Double>? {
+    private fun computeRainCentroid(
+        bitmap: Bitmap,
+        source: RadarSource = RadarSource.IAG_USP
+    ): Pair<Double, Double>? {
         var sumX = 0.0
         var sumY = 0.0
         var count = 0
@@ -491,7 +584,7 @@ object RadarAnalysisEngine {
         for (y in 0 until bitmap.height step step) {
             for (x in 0 until bitmap.width step step) {
                 val p = bitmap.getPixel(x, y)
-                val intensity = classifyColor(p)
+                val intensity = classifyColorForSource(p, source)
                 if (intensity.isRaining) {
                     val weight = intensity.severityLevel.toDouble()
                     sumX += x * weight
@@ -501,7 +594,8 @@ object RadarAnalysisEngine {
             }
         }
 
-        return if (count > 200) {
+        val minWeight = if (source == RadarSource.RAINVIEWER) 80 else 200
+        return if (count > minWeight) {
             Pair(sumX / count, sumY / count)
         } else {
             null
@@ -520,7 +614,8 @@ object RadarAnalysisEngine {
     }
 
     /**
-     * Calcula a estimativa de Nowcasting para as coordenadas do usuário.
+     * Calcula a estimativa de Nowcasting para as coordenadas do usuário,
+     * suportando tanto o radar IAG-USP (36km) quanto o radar RainViewer em qualquer cidade paulista.
      */
     fun computeNowcast(
         frames: List<RadarScanFrame>,
@@ -530,11 +625,14 @@ object RadarAnalysisEngine {
         isOutdated: Boolean = false,
         dataAgeMinutes: Long = 0L,
         dataAgeDescription: String = "",
-        fullScanDateTimeText: String = ""
+        fullScanDateTimeText: String = "",
+        source: RadarSource = RadarSource.IAG_USP,
+        bounds: RadarGeoBounds = RadarGeoBounds.USP_36KM
     ): NowcastEstimate {
-        val userPx = geoToPixel(userLat, userLon)
         val validFrames = frames.filter { it.bitmap != null }
         val latestFrame = validFrames.lastOrNull()
+        val bitmapSize = latestFrame?.bitmap?.width ?: RADAR_PIXEL_SIZE
+        val userPx = geoToPixel(userLat, userLon, bounds = bounds, pixelSize = bitmapSize)
 
         val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
         val scanTimeText = latestFrame?.timestampText ?: timeFormat.format(Date())
@@ -548,7 +646,11 @@ object RadarAnalysisEngine {
                 forecastedIntensity = RainIntensity.NONE,
                 confidencePercent = 0,
                 statusHeadline = "Local fora da área do radar",
-                statusDetail = "O endereço informado está fora do alcance de 36km do radar IAG-USP.",
+                statusDetail = if (source == RadarSource.IAG_USP) {
+                    "O endereço informado está fora do alcance de 36km do radar IAG-USP. Alterne para RainViewer para monitorar cidades de todo o Estado de SP."
+                } else {
+                    "Não foi possível posicionar o endereço na área do radar no momento."
+                },
                 speedKmH = 0.0,
                 directionLabel = "--",
                 directionDegrees = 0.0,
@@ -557,16 +659,18 @@ object RadarAnalysisEngine {
                 isDataOutdated = isOutdated,
                 dataAgeMinutes = dataAgeMinutes,
                 dataAgeDescription = dataAgeDescription,
-                fullScanDateTimeText = fullScanDateTimeText
+                fullScanDateTimeText = fullScanDateTimeText,
+                radarSource = source
             )
         }
 
         val latestBitmap = latestFrame.bitmap
-        val motion = estimateMotionVector(frames)
+        val motion = estimateMotionVector(frames, source = source, bounds = bounds)
+        val sourceShortName = if (source == RadarSource.IAG_USP) "IAG-USP" else "RainViewer"
 
         // Se os dados do radar forem antigos (> 1 hora), bloqueia alerta de chuva em tempo real
         if (isOutdated) {
-            val headline = "⚠️ Radar IAG-USP Desatualizado"
+            val headline = "⚠️ Radar $sourceShortName Desatualizado"
             val detail = "As imagens do radar são de $fullScanDateTimeText ($dataAgeDescription). " +
                     "O servidor de origem não transmitiu scans recentes na última hora. " +
                     "Alertas automáticos de chuva em tempo real estão suspensos até a normalização do serviço."
@@ -588,17 +692,21 @@ object RadarAnalysisEngine {
                 isDataOutdated = true,
                 dataAgeMinutes = dataAgeMinutes,
                 dataAgeDescription = dataAgeDescription,
-                fullScanDateTimeText = fullScanDateTimeText
+                fullScanDateTimeText = fullScanDateTimeText,
+                radarSource = source
             )
         }
 
-        // 1. Condição atual (raio imediato de ~1.5 km ≈ 18 pixels)
-        val immediateSample = sampleArea(latestBitmap, userPx, radiusPx = 18)
+        val kmPerPx = bounds.kmPerPixel(latestBitmap.width)
+        val immediateRadiusPx = (1.8 / kmPerPx).roundToInt().coerceIn(10, 26)
+        val upstreamRadiusPx = (2.3 / kmPerPx).roundToInt().coerceIn(12, 30)
+
+        // 1. Condição atual (raio imediato)
+        val immediateSample = sampleArea(latestBitmap, userPx, radiusPx = immediateRadiusPx, source = source)
         val isRainingNow = immediateSample.rainFraction >= 0.15f && immediateSample.maxIntensity.isRaining
         val currentIntensity = if (isRainingNow) immediateSample.dominantIntensity else RainIntensity.NONE
 
         // 2. Extrapolação ao longo da trajetória inversa (upstream)
-        // Se as nuvens se movem a (vx, vy), o que vai atingir o usuário em T minutos está em (userPx.x - vx*T, userPx.y - vy*T)
         var estimatedArrivalMinutes: Int? = null
         var forecastedIntensity = RainIntensity.NONE
 
@@ -606,13 +714,12 @@ object RadarAnalysisEngine {
             estimatedArrivalMinutes = 0
             forecastedIntensity = currentIntensity
         } else {
-            // Testa intervalos de 5 em 5 minutos de 5 até 60 min
             for (t in 5..60 step 5) {
                 val upstreamX = (userPx.first - motion.vx * t).roundToInt()
                 val upstreamY = (userPx.second - motion.vy * t).roundToInt()
 
                 if (upstreamX in 0 until latestBitmap.width && upstreamY in 0 until latestBitmap.height) {
-                    val sample = sampleArea(latestBitmap, Pair(upstreamX, upstreamY), radiusPx = 22)
+                    val sample = sampleArea(latestBitmap, Pair(upstreamX, upstreamY), radiusPx = upstreamRadiusPx, source = source)
                     if (sample.rainFraction >= 0.20f && sample.maxIntensity.isRaining) {
                         estimatedArrivalMinutes = t
                         forecastedIntensity = sample.dominantIntensity
@@ -644,7 +751,7 @@ object RadarAnalysisEngine {
                 val upstreamY = (userPx.second - motion.vy * minutesAhead).roundToInt()
 
                 if (upstreamX in 0 until latestBitmap.width && upstreamY in 0 until latestBitmap.height) {
-                    val sample = sampleArea(latestBitmap, Pair(upstreamX, upstreamY), radiusPx = 22)
+                    val sample = sampleArea(latestBitmap, Pair(upstreamX, upstreamY), radiusPx = upstreamRadiusPx, source = source)
                     intensity = sample.dominantIntensity
                     prob = (sample.rainFraction * 100).toInt().coerceIn(0, 100)
                     distKm = (minutesAhead * motion.speedKmH / 60.0)
@@ -680,15 +787,15 @@ object RadarAnalysisEngine {
 
         if (isRainingNow) {
             headline = "🌧️ Chovendo agora no seu local"
-            detail = "${currentIntensity.label} detectada no radar sobre $addressLabel. " +
+            detail = "${currentIntensity.label} detectada no radar $sourceShortName sobre $addressLabel. " +
                     "Nuvens deslocando a ${motion.speedKmH.roundToInt()} km/h rumo a ${motion.directionLabel}."
         } else if (estimatedArrivalMinutes != null) {
             headline = "🌧️ Chuva prevista em ~$estimatedArrivalMinutes min"
-            detail = "O radar IAG-USP detectou aproximação de ${forecastedIntensity.label} avançando para seu endereço. " +
+            detail = "O radar $sourceShortName detectou aproximação de ${forecastedIntensity.label} avançando para seu endereço. " +
                     "Velocidade de avanço: ${motion.speedKmH.roundToInt()} km/h."
         } else {
             headline = "☀️ Sem chuva prevista em breve"
-            detail = "Não há núcleos significativos de chuva em trajetória de colisão com seu endereço para os próximos 45–60 minutos."
+            detail = "Não há núcleos significativos de chuva no radar $sourceShortName em trajetória de colisão com seu endereço para os próximos 45–60 minutos."
         }
 
         return NowcastEstimate(
@@ -708,14 +815,18 @@ object RadarAnalysisEngine {
             isDataOutdated = false,
             dataAgeMinutes = dataAgeMinutes,
             dataAgeDescription = dataAgeDescription,
-            fullScanDateTimeText = fullScanDateTimeText
+            fullScanDateTimeText = fullScanDateTimeText,
+            radarSource = source
         )
     }
 
     /**
-     * Calcula a cobertura percentual de chuva em toda a área metropolitana monitorada.
+     * Calcula a cobertura percentual de chuva em toda a área monitorada pelo frame do radar.
      */
-    fun computeCityCoverage(bitmap: Bitmap): CityRainCoverage {
+    fun computeCityCoverage(
+        bitmap: Bitmap,
+        source: RadarSource = RadarSource.IAG_USP
+    ): CityRainCoverage {
         var totalPixels = 0
         var veryLight = 0
         var light = 0
@@ -728,7 +839,7 @@ object RadarAnalysisEngine {
             for (x in 0 until bitmap.width step step) {
                 totalPixels++
                 val pixel = bitmap.getPixel(x, y)
-                when (classifyColor(pixel)) {
+                when (classifyColorForSource(pixel, source)) {
                     RainIntensity.VERY_LIGHT -> veryLight++
                     RainIntensity.LIGHT -> light++
                     RainIntensity.MODERATE -> moderate++
@@ -747,11 +858,11 @@ object RadarAnalysisEngine {
         val heavyPercent = (heavyOrIntense.toFloat() / totalPixels.toFloat()) * 100f
 
         val summary = when {
-            heavyPercent > 5f -> "Tempestades e chuvas fortes em partes da Grande SP"
-            totalPercent > 35f -> "Chuva ampla atingindo mais de 1/3 da Grande São Paulo"
+            heavyPercent > 5f -> "Tempestades e chuvas fortes na região monitorada"
+            totalPercent > 35f -> "Chuva ampla atingindo mais de 1/3 da área monitorada"
             totalPercent > 15f -> "Pancadas isoladas e chuvas em áreas pontuais"
             totalPercent > 2f -> "Chuvas esparsas ou garoa localizada"
-            else -> "Grande São Paulo predominantemente sem chuva no momento"
+            else -> "Região predominantemente sem chuva no momento"
         }
 
         return CityRainCoverage(
@@ -771,11 +882,14 @@ object RadarAnalysisEngine {
     fun computeDistrictStatuses(
         bitmap: Bitmap,
         customDistricts: List<DistrictDefinition>? = null,
-        motionVector: MotionVector? = null
+        motionVector: MotionVector? = null,
+        source: RadarSource = RadarSource.IAG_USP,
+        bounds: RadarGeoBounds = RadarGeoBounds.USP_36KM
     ): List<DistrictRainStatus> {
         val targets = customDistricts ?: DistrictData.defaultDistricts
+        val kmPerPx = bounds.kmPerPixel(bitmap.width)
         return targets.map { def ->
-            val px = geoToPixel(def.lat, def.lon)
+            val px = geoToPixel(def.lat, def.lon, bounds = bounds, pixelSize = bitmap.width)
             if (px == null) {
                 DistrictRainStatus(
                     id = def.id,
@@ -790,12 +904,9 @@ object RadarAnalysisEngine {
                     polygons = def.polygons
                 )
             } else {
-                val radiusPx = (def.radiusKm / KM_PER_PIXEL).roundToInt().coerceIn(12, 45)
-                val sample = sampleArea(bitmap, px, radiusPx)
+                val radiusPx = (def.radiusKm / kmPerPx).roundToInt().coerceIn(8, 45)
+                val sample = sampleArea(bitmap, px, radiusPx, source = source)
                 val rawRainPercent = sample.rainFraction * 100f
-                // Filtro de relevância meteorológica:
-                // Se for apenas garoa/chuva muito fraca (VERY_LIGHT), requer pelo menos 14% de cobertura na área
-                // Se for chuva leve ou mais, requer pelo menos 8% de cobertura na área
                 val isEffectivelyRaining = when (sample.maxIntensity) {
                     RainIntensity.VERY_LIGHT -> rawRainPercent >= 14f
                     RainIntensity.LIGHT, RainIntensity.MODERATE, RainIntensity.HEAVY, RainIntensity.INTENSE -> rawRainPercent >= 8f
@@ -826,7 +937,7 @@ object RadarAnalysisEngine {
                     val upstreamX30 = (px.first - motionVector.vx * 30).roundToInt()
                     val upstreamY30 = (px.second - motionVector.vy * 30).roundToInt()
                     if (upstreamX30 in 0 until bitmap.width && upstreamY30 in 0 until bitmap.height) {
-                        val sample30 = sampleArea(bitmap, Pair(upstreamX30, upstreamY30), radiusPx)
+                        val sample30 = sampleArea(bitmap, Pair(upstreamX30, upstreamY30), radiusPx, source = source)
                         val rawPct30 = sample30.rainFraction * 100f
                         val isRain30 = when (sample30.maxIntensity) {
                             RainIntensity.VERY_LIGHT -> rawPct30 >= 14f
@@ -849,7 +960,7 @@ object RadarAnalysisEngine {
                     val upstreamX60 = (px.first - motionVector.vx * 60).roundToInt()
                     val upstreamY60 = (px.second - motionVector.vy * 60).roundToInt()
                     if (upstreamX60 in 0 until bitmap.width && upstreamY60 in 0 until bitmap.height) {
-                        val sample60 = sampleArea(bitmap, Pair(upstreamX60, upstreamY60), radiusPx)
+                        val sample60 = sampleArea(bitmap, Pair(upstreamX60, upstreamY60), radiusPx, source = source)
                         val rawPct60 = sample60.rainFraction * 100f
                         val isRain60 = when (sample60.maxIntensity) {
                             RainIntensity.VERY_LIGHT -> rawPct60 >= 14f

@@ -1,8 +1,6 @@
 package com.example.chuvaradar.ui
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,10 +23,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -38,36 +39,35 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.chuvaradar.data.DistrictData
-import com.example.chuvaradar.data.UserSavedAddress
+import com.example.R
+import com.example.chuvaradar.data.RadarSource
 import com.example.chuvaradar.ui.components.AddressSelectorSheet
 import com.example.chuvaradar.ui.components.CantareiraVolumeCard
 import com.example.chuvaradar.ui.components.DistrictMinimap
+import com.example.chuvaradar.ui.components.InmetAlertsCard
 import com.example.chuvaradar.ui.components.NowcastHeroCard
 import com.example.chuvaradar.ui.components.RadarViewer
 import com.example.chuvaradar.ui.components.RainTodayVerdictCard
 import com.example.chuvaradar.ui.components.SettingsSheet
 import com.example.chuvaradar.ui.components.WeatherForecastCard
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,6 +76,8 @@ fun RadarMainScreen(
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsState()
+    val inmetAlertsState by viewModel.inmetAlertsState.collectAsState()
+    val spMunicipalities by viewModel.spMunicipalities.collectAsState()
     val weatherForecastState by viewModel.weatherForecastState.collectAsState()
     val cantareiraState by viewModel.cantareiraState.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
@@ -86,14 +88,13 @@ fun RadarMainScreen(
     val notificationsEnabled by viewModel.notificationsEnabled.collectAsState()
     val recentAddresses by viewModel.recentAddresses.collectAsState()
 
-    var currentTab by remember { mutableIntStateOf(0) } // 0: Radar Vivo, 1: Distritos CGE
+    var currentTab by remember { mutableIntStateOf(0) } // 0: Radar Vivo, 1: Distritos SP
 
     var showAddressSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
 
     val addressSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val settingsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val scope = rememberCoroutineScope()
 
     Scaffold(
         modifier = modifier
@@ -103,9 +104,15 @@ fun RadarMainScreen(
         containerColor = Color(0xFF070F1E),
         topBar = {
             RadarTopBar(
-                isRefreshing = state.isRefreshing || weatherForecastState.isRefreshing || cantareiraState.isRefreshing,
+                subtitle = state.radarSource.subtitle,
+                isRefreshing = state.isRefreshing ||
+                    state.isSwitchingSource ||
+                    inmetAlertsState.isRefreshing ||
+                    weatherForecastState.isRefreshing ||
+                    cantareiraState.isRefreshing,
                 onRefresh = {
                     viewModel.refreshRadar()
+                    viewModel.refreshInmetAlerts(forceRefresh = true)
                     viewModel.refreshWeatherForecast()
                     viewModel.refreshCantareira()
                 },
@@ -128,7 +135,7 @@ fun RadarMainScreen(
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = Color(0xFFEF4444).copy(alpha = 0.2f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFEF4444)),
+                    border = BorderStroke(1.dp, Color(0xFFEF4444)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 12.dp)
@@ -149,12 +156,12 @@ fun RadarMainScreen(
                 }
             }
 
-            // Outdated Data Warning Banner
+            // Outdated Data Warning Banner (com botão rápido para alternar para RainViewer)
             if (state.isDataOutdated) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = Color(0xFF451A03).copy(alpha = 0.95f),
-                    border = androidx.compose.foundation.BorderStroke(1.5.dp, Color(0xFFF59E0B)),
+                    border = BorderStroke(1.5.dp, Color(0xFFF59E0B)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 14.dp)
@@ -200,11 +207,38 @@ fun RadarMainScreen(
                         Spacer(modifier = Modifier.height(8.dp))
 
                         Text(
-                            text = "O servidor do radar meteorológico IAG-USP está com problemas e fornecendo imagens antigas (atraso superior a 1 hora). Para evitar avisos incorretos de chuva que não está acontecendo, os alertas foram pausados automaticamente.",
+                            text = "O servidor do radar meteorológico ${if (state.radarSource == RadarSource.IAG_USP) "IAG-USP" else "RainViewer"} está com atraso superior a 1 hora. Para evitar alarmes falsos, alertas de chuva em tempo real foram pausados.",
                             color = Color(0xFFFDE68A),
                             fontSize = 12.sp,
                             lineHeight = 17.sp
                         )
+
+                        if (state.radarSource == RadarSource.IAG_USP) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Button(
+                                onClick = { viewModel.switchRadarSource(RadarSource.RAINVIEWER) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFFF59E0B),
+                                    contentColor = Color(0xFF1F1300)
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("btn_fallback_rainviewer")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Public,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.radar_switch_to_rainviewer),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -213,11 +247,22 @@ fun RadarMainScreen(
             NowcastHeroCard(
                 nowcast = state.nowcast,
                 cityCoverage = state.cityCoverage,
+                isOutsideUspCoverage = state.isOutsideUspCoverage,
                 onAddressClick = { showAddressSheet = true },
+                modifier = Modifier.padding(bottom = 14.dp)
+            )
+
+            // 2. ALERTAS OFICIAIS DO INMET (filtrados exclusivamente para o município do endereço configurado)
+            InmetAlertsCard(
+                state = inmetAlertsState,
+                fallbackLocationLabel = state.activeAddress?.municipalityName
+                    ?: state.activeAddress?.label
+                    ?: "São Paulo",
+                onRefresh = { viewModel.refreshInmetAlerts(forceRefresh = true) },
                 modifier = Modifier.padding(bottom = 16.dp)
             )
 
-            // 2. VIEW TABS: "Radar Vivo (USP)" vs "Distritos (CGE-SP)"
+            // 3. VIEW TABS: "Radar Ao Vivo" vs "Distritos SP"
             SecondaryTabRow(
                 selectedTabIndex = currentTab,
                 containerColor = Color(0xFF0F1E36),
@@ -233,7 +278,15 @@ fun RadarMainScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.Radar, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Radar Ao Vivo (36km)", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = if (state.radarSource == RadarSource.RAINVIEWER) {
+                                    "Radar (RainViewer)"
+                                } else {
+                                    "Radar Ao Vivo (36km)"
+                                },
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     },
                     modifier = Modifier.testTag("tab_radar_live")
@@ -252,16 +305,24 @@ fun RadarMainScreen(
                 )
             }
 
-            // 3. TAB CONTENT
+            // 4. TAB CONTENT
             if (currentTab == 0) {
                 RadarViewer(
                     frames = state.frames,
                     activeFrameIndex = state.activeFrameIndex,
                     isPlaying = isPlaying,
+                    radarSource = state.radarSource,
+                    isSwitchingSource = state.isSwitchingSource,
+                    isOutsideUspCoverage = state.isOutsideUspCoverage,
+                    sourceNoticeMessage = state.sourceNoticeMessage,
+                    radarBounds = state.radarBounds,
+                    customStandardBasemap = state.customStandardBasemap,
+                    customDarkBasemap = state.customDarkBasemap,
                     userAddress = state.activeAddress,
                     showUserPin = showUserPin,
                     showRangeRings = showRangeRings,
                     showDistrictLabels = showDistrictLabels,
+                    onSelectRadarSource = { viewModel.switchRadarSource(it) },
                     onPlayPauseToggle = { viewModel.togglePlayPause() },
                     onStepBackward = { viewModel.stepBackward() },
                     onStepForward = { viewModel.stepForward() },
@@ -293,14 +354,14 @@ fun RadarMainScreen(
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            // 4. VAI CHOVER HOJE? (Veredito rápido Sim / Talvez / Não)
+            // 5. VAI CHOVER HOJE? (Veredito rápido Sim / Talvez / Não)
             RainTodayVerdictCard(
                 state = weatherForecastState
             )
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // 5. PREVISÃO DO TEMPO (Gráfico de chuva horária + Próximos 8 dias - Open-Meteo)
+            // 6. PREVISÃO DO TEMPO (Gráfico de chuva horária + Próximos 8 dias - Open-Meteo)
             WeatherForecastCard(
                 state = weatherForecastState,
                 onRefresh = { viewModel.refreshWeatherForecast() }
@@ -308,7 +369,7 @@ fun RadarMainScreen(
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            // 6. SISTEMA CANTAREIRA (Volume útil % e gráfico de 30 dias - SABESP)
+            // 7. SISTEMA CANTAREIRA (Volume útil % e gráfico de 30 dias - SABESP)
             CantareiraVolumeCard(
                 state = cantareiraState,
                 onRefresh = { viewModel.refreshCantareira() }
@@ -323,10 +384,15 @@ fun RadarMainScreen(
         AddressSelectorSheet(
             activeAddress = state.activeAddress,
             recentAddresses = recentAddresses,
+            spMunicipalities = spMunicipalities,
             sheetState = addressSheetState,
             onDismiss = { showAddressSheet = false },
             onSelectAddress = { address ->
                 viewModel.selectPresetAddress(address)
+                showAddressSheet = false
+            },
+            onSelectMunicipality = { city ->
+                viewModel.selectSpMunicipality(city)
                 showAddressSheet = false
             },
             onSearchAddress = { query, callback ->
@@ -352,6 +418,7 @@ fun RadarMainScreen(
 
 @Composable
 private fun RadarTopBar(
+    subtitle: String,
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit
@@ -387,7 +454,7 @@ private fun RadarTopBar(
                     color = Color.White
                 )
                 Text(
-                    text = "Radar IAG-USP (Raio 36km)",
+                    text = subtitle,
                     fontSize = 11.sp,
                     color = Color(0xFF38BDF8)
                 )
